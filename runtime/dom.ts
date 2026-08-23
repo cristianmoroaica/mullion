@@ -40,6 +40,36 @@ export function rgb(r: number, g: number, b: number): Color { return new Color(r
 export function rgba(r: number, g: number, b: number, a: number): Color { return new Color(r, g, b, a); }
 export const TRANSPARENT = new Color(0, 0, 0, 0);
 
+function hexDigit(c: string): number {
+  if (c >= "0" && c <= "9") return c.charCodeAt(0) - 48;
+  if (c >= "a" && c <= "f") return c.charCodeAt(0) - 87;
+  if (c >= "A" && c <= "F") return c.charCodeAt(0) - 55;
+  return -1;
+}
+
+/** Runtime hex parsing, used only where a colour is computed rather than written
+ *  as a literal; literals are folded to `rgb(...)` by the compiler. */
+export function hexColor(text: string): Color {
+  if (text.length < 4 || text.charAt(0) !== "#") return TRANSPARENT;
+  const digits: number[] = [];
+  for (let i = 1; i < text.length; i++) {
+    const d = hexDigit(text.charAt(i));
+    if (d < 0) return TRANSPARENT;
+    digits.push(d);
+  }
+  if (digits.length === 3) {
+    return new Color(digits[0]! * 17, digits[1]! * 17, digits[2]! * 17, 255);
+  }
+  if (digits.length === 6 || digits.length === 8) {
+    const r = digits[0]! * 16 + digits[1]!;
+    const g = digits[2]! * 16 + digits[3]!;
+    const b = digits[4]! * 16 + digits[5]!;
+    const a = digits.length === 8 ? digits[6]! * 16 + digits[7]! : 255;
+    return new Color(r, g, b, a);
+  }
+  return TRANSPARENT;
+}
+
 export class Style {
   direction: number = DIR_COLUMN;
   width: number = AUTO;

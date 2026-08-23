@@ -1,0 +1,18 @@
+{
+  "name": "mullion",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "description": "Compile React-shaped TypeScript UI to a native executable",
+  "bin": {
+    "mullion": "compiler/dist/cli.js"
+  },
+  "scripts": {
+    "build:native": "bash scripts/build-native.sh",
+    "build:compiler": "tsc -p compiler/tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "typescript": "^5.6.0"
+  }
+}

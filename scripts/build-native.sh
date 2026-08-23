@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Builds the C shim into the static archive the FFI manifest links against.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+CFLAGS=$(pkg-config --cflags sdl3 sdl3-ttf)
+clang -c native/mullion.c -o native/mullion.o $CFLAGS -O2 -Wall -Wextra
+ar rcs native/libmullion.a native/mullion.o
+echo "built native/libmullion.a"

@@ -18,6 +18,7 @@ import {
   wheel
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
+import { begin } from "./elements.js";
 import { layout } from "./layout.js";
 import {
   EV_FOCUS_OUT,
@@ -106,6 +107,9 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
     if (needsRedraw) {
       const started = ticks();
       const next = new Tree();
+      // Elements are built against an implicit tree so generated TSX never has
+      // to thread it through every component signature.
+      begin(next);
       next.root = render(next);
       carryScroll(tree, next);
       tree = next;
