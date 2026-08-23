@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+*.o
+*.a
+*.ll
+*.bc
+/apps/*/out
+/bench/out

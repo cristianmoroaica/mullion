@@ -1,0 +1,598 @@
+// mullion — flat C shim over SDL3, the only native surface the TS runtime sees.
+//
+// The shape of this file is dictated by scriptc's FFI ABI, not by taste:
+//   * returns are scalar only        -> every object lives in a handle table
+//   * string params are (ptr, len)   -> borrowed for the call, never retained
+//   * callbacks are call-scoped      -> events are pulled by the loop, never pushed
+//   * no struct passing              -> wide values are split across params
+//
+// Handles are generation-tagged so a stale handle from a freed slot is rejected
+// rather than silently aliasing whatever now occupies that index.
+
+#include <SDL3/SDL.h>
+#include <SDL3_ttf/SDL_ttf.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define MU_MAX_WIN    8
+#define MU_MAX_FONT   32
+#define MU_TEXT_CACHE 512
+#define MU_IDX_BITS   12
+#define MU_IDX_MASK   ((1 << MU_IDX_BITS) - 1)
+
+// Error codes. Every fallible call returns one of these or a non-negative value.
+enum {
+  MU_OK           =  0,
+  MU_ERR_INIT     = -1,
+  MU_ERR_HANDLE   = -2,
+  MU_ERR_FULL     = -3,
+  MU_ERR_PLATFORM = -4,
+  MU_ERR_ARG      = -5
+};
+
+enum {
+  EV_NONE = 0, EV_QUIT = 1, EV_MOUSE_DOWN = 2, EV_MOUSE_UP = 3, EV_MOUSE_MOVE = 4,
+  EV_WHEEL = 5, EV_KEY_DOWN = 6, EV_KEY_UP = 7, EV_TEXT = 8, EV_RESIZE = 9,
+  EV_WINDOW_CLOSE = 10, EV_FOCUS_IN = 11, EV_FOCUS_OUT = 12, EV_MOUSE_LEAVE = 13
+};
+
+typedef struct {
+  SDL_Window   *w;
+  SDL_Renderer *r;
+  Uint32        id;      // SDL window id, for routing events
+  int           gen;
+  int           used;
+} MuWin;
+
+typedef struct {
+  TTF_Font *f;
+  int       gen;
+  int       used;
+  int       line_height;
+} MuFont;
+
+// One rasterised run of text, keyed by (font, colour, string). Runs are re-drawn
+// every frame by an immediate-mode painter, so without this cache we would
+// re-shape and re-upload identical glyphs 60 times a second.
+typedef struct {
+  SDL_Texture *tex;
+  Uint64       hash;
+  int          win;
+  int          font;
+  Uint32       colour;
+  int          w, h;
+  Uint32       last_used;   // frame counter, for LRU eviction
+  int          used;
+} MuText;
+
+static MuWin   g_win[MU_MAX_WIN];
+static MuFont  g_font[MU_MAX_FONT];
+static MuText  g_text[MU_TEXT_CACHE];
+static int     g_ready;
+static Uint32  g_frame;
+static int     g_cache_hits, g_cache_misses, g_cache_evictions;
+
+// ---------------------------------------------------------------- handles
+
+static int mu_pack(int idx, int gen)  { return ((gen & 0x7ffff) << MU_IDX_BITS) | ((idx + 1) & MU_IDX_MASK); }
+static int mu_index(int h)            { return (h & MU_IDX_MASK) - 1; }
+static int mu_gen(int h)              { return (h >> MU_IDX_BITS) & 0x7ffff; }
+
+static MuWin *win_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_WIN) return NULL;
+  MuWin *s = &g_win[i];
+  if (!s->used || s->gen != mu_gen(h)) return NULL;
+  return s;
+}
+
+static MuFont *font_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_FONT) return NULL;
+  MuFont *s = &g_font[i];
+  if (!s->used || s->gen != mu_gen(h)) return NULL;
+  return s;
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+int mu_init(void) {
+  if (g_ready) return MU_OK;
+  if (!SDL_Init(SDL_INIT_VIDEO)) return MU_ERR_PLATFORM;
+  if (!TTF_Init()) { SDL_Quit(); return MU_ERR_PLATFORM; }
+  g_ready = 1;
+  return MU_OK;
+}
+
+static void text_cache_drop_win(int win);
+
+int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int resizable) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (w <= 0 || h <= 0) return MU_ERR_ARG;
+  char buf[256];
+  size_t n = title_len < sizeof(buf) - 1 ? title_len : sizeof(buf) - 1;
+  if (title && n) memcpy(buf, title, n);
+  buf[n] = '\0';
+
+  for (int i = 0; i < MU_MAX_WIN; i++) {
+    MuWin *s = &g_win[i];
+    if (s->used) continue;
+    SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (resizable) flags |= SDL_WINDOW_RESIZABLE;
+    if (!SDL_CreateWindowAndRenderer(buf, w, h, flags, &s->w, &s->r)) return MU_ERR_PLATFORM;
+    // vsync is the frame clock; the TS loop never sleeps by hand.
+    SDL_SetRenderVSync(s->r, 1);
+    s->id   = SDL_GetWindowID(s->w);
+    s->used = 1;
+    s->gen++;
+    return mu_pack(i, s->gen);
+  }
+  return MU_ERR_FULL;
+}
+
+int mu_window_destroy(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  text_cache_drop_win(win);
+  SDL_DestroyRenderer(s->r);
+  SDL_DestroyWindow(s->w);
+  s->used = 0; s->w = NULL; s->r = NULL;
+  return MU_OK;
+}
+
+int mu_window_width(int win)  { MuWin *s = win_of(win); if (!s) return MU_ERR_HANDLE; int w = 0, h = 0; SDL_GetWindowSize(s->w, &w, &h); return w; }
+int mu_window_height(int win) { MuWin *s = win_of(win); if (!s) return MU_ERR_HANDLE; int w = 0, h = 0; SDL_GetWindowSize(s->w, &w, &h); return h; }
+
+// Logical-to-physical scale as a fixed-point x1000 integer, because the ABI
+// carries no floats we would trust to round-trip identically.
+int mu_window_scale_x1000(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  float sc = SDL_GetWindowDisplayScale(s->w);
+  if (sc <= 0.0f) sc = 1.0f;
+  return (int)(sc * 1000.0f + 0.5f);
+}
+
+int mu_window_set_title(int win, const uint8_t *title, size_t len) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  char buf[256];
+  size_t n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+  if (title && n) memcpy(buf, title, n);
+  buf[n] = '\0';
+  return SDL_SetWindowTitle(s->w, buf) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+// ---------------------------------------------------------------- fonts
+
+// Searched in order when the app asks for a family by name rather than a path.
+// Deliberately a fixed list: pulling in fontconfig would drag a large dependency
+// into a binary whose whole selling point is that it is small.
+static const char *FONT_DIRS[] = {
+  "/usr/share/fonts/liberation", "/usr/share/fonts/TTF", "/usr/share/fonts/truetype",
+  "/usr/share/fonts/noto", "/usr/share/fonts/dejavu", "/usr/local/share/fonts", NULL
+};
+
+static int find_font_file(const char *name, char *out, size_t outsz) {
+  for (int i = 0; FONT_DIRS[i]; i++) {
+    int n = SDL_snprintf(out, outsz, "%s/%s", FONT_DIRS[i], name);
+    if (n > 0 && (size_t)n < outsz) {
+      SDL_IOStream *io = SDL_IOFromFile(out, "rb");
+      if (io) { SDL_CloseIO(io); return 1; }
+    }
+  }
+  return 0;
+}
+
+int mu_font_open(const uint8_t *name, size_t len, int size_pt) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (size_pt <= 0 || size_pt > 512) return MU_ERR_ARG;
+
+  char req[256];
+  size_t n = len < sizeof(req) - 1 ? len : sizeof(req) - 1;
+  if (name && n) memcpy(req, name, n);
+  req[n] = '\0';
+
+  char path[512];
+  if (req[0] == '/') {
+    SDL_strlcpy(path, req, sizeof(path));
+  } else if (!find_font_file(req, path, sizeof(path))) {
+    return MU_ERR_ARG;
+  }
+
+  for (int i = 0; i < MU_MAX_FONT; i++) {
+    MuFont *s = &g_font[i];
+    if (s->used) continue;
+    s->f = TTF_OpenFont(path, (float)size_pt);
+    if (!s->f) return MU_ERR_PLATFORM;
+    s->line_height = TTF_GetFontHeight(s->f);
+    s->used = 1;
+    s->gen++;
+    return mu_pack(i, s->gen);
+  }
+  return MU_ERR_FULL;
+}
+
+// Chain a second face behind `font` so glyphs it lacks (CJK, emoji, symbols)
+// still render instead of coming out as tofu.
+int mu_font_add_fallback(int font, int fallback) {
+  MuFont *a = font_of(font), *b = font_of(fallback);
+  if (!a || !b) return MU_ERR_HANDLE;
+  return TTF_AddFallbackFont(a->f, b->f) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_font_line_height(int font) { MuFont *s = font_of(font); return s ? s->line_height : MU_ERR_HANDLE; }
+int mu_font_ascent(int font)      { MuFont *s = font_of(font); return s ? TTF_GetFontAscent(s->f) : MU_ERR_HANDLE; }
+
+int mu_font_close(int font) {
+  MuFont *s = font_of(font);
+  if (!s) return MU_ERR_HANDLE;
+  for (int i = 0; i < MU_TEXT_CACHE; i++)
+    if (g_text[i].used && g_text[i].font == font) { SDL_DestroyTexture(g_text[i].tex); g_text[i].used = 0; }
+  TTF_CloseFont(s->f);
+  s->used = 0; s->f = NULL;
+  return MU_OK;
+}
+
+// Measure without rasterising. Layout runs every frame and must not pay for
+// texture uploads just to learn how wide a label is.
+int mu_text_width(int font, const uint8_t *text, size_t len) {
+  MuFont *s = font_of(font);
+  if (!s) return MU_ERR_HANDLE;
+  if (!text || !len) return 0;
+  int w = 0, h = 0;
+  if (!TTF_GetStringSize(s->f, (const char *)text, len, &w, &h)) return MU_ERR_PLATFORM;
+  return w;
+}
+
+// How many bytes of `text` fit within `max_w` pixels — the primitive the layout
+// engine needs for wrapping and ellipsis, done natively so TS never walks UTF-8.
+int mu_text_fit(int font, const uint8_t *text, size_t len, int max_w) {
+  MuFont *s = font_of(font);
+  if (!s) return MU_ERR_HANDLE;
+  if (!text || !len) return 0;
+  int w = 0;
+  size_t fit = 0;
+  if (!TTF_MeasureString(s->f, (const char *)text, len, max_w, &w, &fit)) return MU_ERR_PLATFORM;
+  return (int)fit;
+}
+
+// ---------------------------------------------------------------- text cache
+
+static Uint64 hash_run(const uint8_t *t, size_t len, int font, Uint32 colour) {
+  Uint64 h = 1469598103934665603ULL;            // FNV-1a
+  for (size_t i = 0; i < len; i++) { h ^= t[i]; h *= 1099511628211ULL; }
+  h ^= (Uint64)font;  h *= 1099511628211ULL;
+  h ^= (Uint64)colour; h *= 1099511628211ULL;
+  return h;
+}
+
+static void text_cache_drop_win(int win) {
+  for (int i = 0; i < MU_TEXT_CACHE; i++)
+    if (g_text[i].used && g_text[i].win == win) { SDL_DestroyTexture(g_text[i].tex); g_text[i].used = 0; }
+}
+
+static MuText *text_cache_slot(void) {
+  MuText *lru = NULL;
+  for (int i = 0; i < MU_TEXT_CACHE; i++) {
+    if (!g_text[i].used) return &g_text[i];
+    if (!lru || g_text[i].last_used < lru->last_used) lru = &g_text[i];
+  }
+  SDL_DestroyTexture(lru->tex);
+  lru->used = 0;
+  g_cache_evictions++;
+  return lru;
+}
+
+static MuText *text_cache_get(MuWin *ws, int win, int font, MuFont *fs,
+                              const uint8_t *text, size_t len, Uint32 colour) {
+  Uint64 h = hash_run(text, len, font, colour);
+  for (int i = 0; i < MU_TEXT_CACHE; i++) {
+    MuText *e = &g_text[i];
+    if (e->used && e->hash == h && e->win == win && e->font == font && e->colour == colour) {
+      e->last_used = g_frame;
+      g_cache_hits++;
+      return e;
+    }
+  }
+  g_cache_misses++;
+
+  SDL_Color fg = { (Uint8)(colour >> 16), (Uint8)(colour >> 8), (Uint8)colour, (Uint8)(colour >> 24) };
+  SDL_Surface *surf = TTF_RenderText_Blended(fs->f, (const char *)text, len, fg);
+  if (!surf) return NULL;
+  SDL_Texture *tex = SDL_CreateTextureFromSurface(ws->r, surf);
+  int tw = surf->w, th = surf->h;
+  SDL_DestroySurface(surf);
+  if (!tex) return NULL;
+
+  MuText *e = text_cache_slot();
+  e->tex = tex; e->hash = h; e->win = win; e->font = font; e->colour = colour;
+  e->w = tw; e->h = th; e->last_used = g_frame; e->used = 1;
+  return e;
+}
+
+int mu_cache_stats(int which) {
+  switch (which) {
+    case 0: return g_cache_hits;
+    case 1: return g_cache_misses;
+    case 2: return g_cache_evictions;
+    default: return MU_ERR_ARG;
+  }
+}
+
+// ---------------------------------------------------------------- painting
+
+static Uint32 pack_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  return ((Uint32)a << 24) | ((Uint32)r << 16) | ((Uint32)g << 8) | (Uint32)b;
+}
+
+int mu_clear(int win, uint8_t r, uint8_t g, uint8_t b) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  SDL_SetRenderClipRect(s->r, NULL);
+  SDL_SetRenderDrawColor(s->r, r, g, b, 255);
+  SDL_RenderClear(s->r);
+  return MU_OK;
+}
+
+int mu_fill_rect(int win, int x, int y, int w, int h,
+                 uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (w <= 0 || h <= 0) return MU_OK;
+  SDL_FRect rect = { (float)x, (float)y, (float)w, (float)h };
+  SDL_SetRenderDrawBlendMode(s->r, SDL_BLENDMODE_BLEND);
+  SDL_SetRenderDrawColor(s->r, r, g, b, a);
+  SDL_RenderFillRect(s->r, &rect);
+  return MU_OK;
+}
+
+// Filled rounded rectangle, built from horizontal spans so it needs no geometry
+// buffer and no per-corner texture. Radius is clamped to half the shorter side.
+int mu_fill_round_rect(int win, int x, int y, int w, int h, int radius,
+                       uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (w <= 0 || h <= 0) return MU_OK;
+  int max_r = (w < h ? w : h) / 2;
+  if (radius > max_r) radius = max_r;
+  if (radius <= 0) return mu_fill_rect(win, x, y, w, h, r, g, b, a);
+
+  SDL_SetRenderDrawBlendMode(s->r, SDL_BLENDMODE_BLEND);
+  SDL_SetRenderDrawColor(s->r, r, g, b, a);
+
+  SDL_FRect mid = { (float)x, (float)(y + radius), (float)w, (float)(h - 2 * radius) };
+  SDL_RenderFillRect(s->r, &mid);
+
+  for (int dy = 0; dy < radius; dy++) {
+    // horizontal half-extent of the corner circle at this row
+    int inset = radius - (int)(SDL_sqrtf((float)(radius * radius - (radius - dy - 1) * (radius - dy - 1))) + 0.5f);
+    SDL_FRect top = { (float)(x + inset), (float)(y + dy), (float)(w - 2 * inset), 1.0f };
+    SDL_FRect bot = { (float)(x + inset), (float)(y + h - dy - 1), (float)(w - 2 * inset), 1.0f };
+    SDL_RenderFillRect(s->r, &top);
+    SDL_RenderFillRect(s->r, &bot);
+  }
+  return MU_OK;
+}
+
+int mu_stroke_rect(int win, int x, int y, int w, int h, int thickness,
+                   uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (w <= 0 || h <= 0 || thickness <= 0) return MU_OK;
+  if (thickness * 2 > w) thickness = w / 2;
+  if (thickness * 2 > h) thickness = h / 2;
+  mu_fill_rect(win, x, y, w, thickness, r, g, b, a);
+  mu_fill_rect(win, x, y + h - thickness, w, thickness, r, g, b, a);
+  mu_fill_rect(win, x, y + thickness, thickness, h - 2 * thickness, r, g, b, a);
+  mu_fill_rect(win, x + w - thickness, y + thickness, thickness, h - 2 * thickness, r, g, b, a);
+  return MU_OK;
+}
+
+// Clipping is what makes scroll containers and overflow:hidden possible.
+// Passing w or h <= 0 clears the clip instead of setting an empty one.
+int mu_clip_set(int win, int x, int y, int w, int h) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (w <= 0 || h <= 0) { SDL_SetRenderClipRect(s->r, NULL); return MU_OK; }
+  SDL_Rect c = { x, y, w, h };
+  SDL_SetRenderClipRect(s->r, &c);
+  return MU_OK;
+}
+
+int mu_clip_clear(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  SDL_SetRenderClipRect(s->r, NULL);
+  return MU_OK;
+}
+
+// Returns the drawn width so callers can advance a caret without a second
+// measure pass; negative values are error codes.
+int mu_draw_text(int win, int font, int x, int y, const uint8_t *text, size_t len,
+                 uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  MuWin  *ws = win_of(win);
+  MuFont *fs = font_of(font);
+  if (!ws || !fs) return MU_ERR_HANDLE;
+  if (!text || !len) return 0;
+
+  MuText *e = text_cache_get(ws, win, font, fs, text, len, pack_rgba(r, g, b, a));
+  if (!e) return MU_ERR_PLATFORM;
+
+  SDL_FRect dst = { (float)x, (float)y, (float)e->w, (float)e->h };
+  SDL_RenderTexture(ws->r, e->tex, NULL, &dst);
+  return e->w;
+}
+
+int mu_present(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  SDL_RenderPresent(s->r);
+  g_frame++;
+  return MU_OK;
+}
+
+// ---------------------------------------------------------------- events
+
+// Event payloads are flattened into five ints plus an optional UTF-8 string,
+// because the ABI cannot pass a struct. The string points at a stack buffer that
+// is only valid for the duration of the callback, which is exactly the lifetime
+// scriptc guarantees for a call-scoped callback parameter.
+typedef void (*mu_event_cb)(int type, int a, int b, int c, int d,
+                            const char *text, void *ctx);
+
+static int win_handle_from_id(Uint32 id) {
+  for (int i = 0; i < MU_MAX_WIN; i++)
+    if (g_win[i].used && g_win[i].id == id) return mu_pack(i, g_win[i].gen);
+  return 0;
+}
+
+static int dispatch(SDL_Event *e, mu_event_cb cb, void *ctx) {
+  switch (e->type) {
+    case SDL_EVENT_QUIT:
+      cb(EV_QUIT, 0, 0, 0, 0, "", ctx); return 1;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+      cb(EV_WINDOW_CLOSE, win_handle_from_id(e->window.windowID), 0, 0, 0, "", ctx); return 1;
+    case SDL_EVENT_WINDOW_RESIZED:
+      cb(EV_RESIZE, win_handle_from_id(e->window.windowID), e->window.data1, e->window.data2, 0, "", ctx); return 1;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      cb(EV_FOCUS_IN, win_handle_from_id(e->window.windowID), 0, 0, 0, "", ctx); return 1;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+      cb(EV_FOCUS_OUT, win_handle_from_id(e->window.windowID), 0, 0, 0, "", ctx); return 1;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+      cb(EV_MOUSE_LEAVE, win_handle_from_id(e->window.windowID), 0, 0, 0, "", ctx); return 1;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+      cb(EV_MOUSE_DOWN, win_handle_from_id(e->button.windowID),
+         (int)e->button.x, (int)e->button.y, e->button.button, "", ctx); return 1;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+      cb(EV_MOUSE_UP, win_handle_from_id(e->button.windowID),
+         (int)e->button.x, (int)e->button.y, e->button.button, "", ctx); return 1;
+    case SDL_EVENT_MOUSE_MOTION:
+      cb(EV_MOUSE_MOVE, win_handle_from_id(e->motion.windowID),
+         (int)e->motion.x, (int)e->motion.y, 0, "", ctx); return 1;
+    case SDL_EVENT_MOUSE_WHEEL:
+      // scaled x100 so sub-line trackpad deltas survive the integer boundary
+      cb(EV_WHEEL, win_handle_from_id(e->wheel.windowID),
+         (int)(e->wheel.x * 100.0f), (int)(e->wheel.y * 100.0f), 0, "", ctx); return 1;
+    case SDL_EVENT_KEY_DOWN:
+      cb(EV_KEY_DOWN, win_handle_from_id(e->key.windowID),
+         (int)e->key.key, (int)e->key.mod, e->key.repeat ? 1 : 0, "", ctx); return 1;
+    case SDL_EVENT_KEY_UP:
+      cb(EV_KEY_UP, win_handle_from_id(e->key.windowID),
+         (int)e->key.key, (int)e->key.mod, 0, "", ctx); return 1;
+    case SDL_EVENT_TEXT_INPUT: {
+      char buf[64];
+      SDL_strlcpy(buf, e->text.text ? e->text.text : "", sizeof(buf));
+      cb(EV_TEXT, win_handle_from_id(e->text.windowID), 0, 0, 0, buf, ctx); return 1;
+    }
+    default: return 0;
+  }
+}
+
+int mu_pump_events(mu_event_cb cb, void *ctx) {
+  if (!g_ready) return MU_ERR_INIT;
+  SDL_Event e;
+  int n = 0;
+  while (SDL_PollEvent(&e)) n += dispatch(&e, cb, ctx);
+  return n;
+}
+
+// Block until something happens or `timeout_ms` elapses, then drain. This is the
+// difference between an idle app costing 0% CPU and one spinning at 60fps for a
+// screen that is not changing.
+int mu_wait_events(int timeout_ms, mu_event_cb cb, void *ctx) {
+  if (!g_ready) return MU_ERR_INIT;
+  SDL_Event e;
+  int n = 0;
+  if (SDL_WaitEventTimeout(&e, timeout_ms)) {
+    n += dispatch(&e, cb, ctx);
+    while (SDL_PollEvent(&e)) n += dispatch(&e, cb, ctx);
+  }
+  return n;
+}
+
+int mu_text_input(int win, int enabled) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  int ok = enabled ? SDL_StartTextInput(s->w) : SDL_StopTextInput(s->w);
+  return ok ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_set_cursor(int shape) {
+  static SDL_Cursor *cache[4];
+  SDL_SystemCursor ids[4] = {
+    SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER,
+    SDL_SYSTEM_CURSOR_TEXT,    SDL_SYSTEM_CURSOR_NS_RESIZE
+  };
+  if (shape < 0 || shape > 3) return MU_ERR_ARG;
+  if (!cache[shape]) cache[shape] = SDL_CreateSystemCursor(ids[shape]);
+  if (!cache[shape]) return MU_ERR_PLATFORM;
+  return SDL_SetCursor(cache[shape]) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+// ---------------------------------------------------------------- diagnostics
+
+int mu_ticks(void) { return (int)(SDL_GetTicks() & 0x7fffffff); }
+
+// Read the window back into a file. Used by the screenshot tests, which is the
+// only honest way to assert that a layout engine produced the right pixels.
+int mu_capture(int win, const uint8_t *path, size_t len) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  char buf[512];
+  size_t n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+  if (path && n) memcpy(buf, path, n);
+  buf[n] = '\0';
+  SDL_Surface *surf = SDL_RenderReadPixels(s->r, NULL);
+  if (!surf) return MU_ERR_PLATFORM;
+  int ok = SDL_SaveBMP(surf, buf);
+  SDL_DestroySurface(surf);
+  return ok ? MU_OK : MU_ERR_PLATFORM;
+}
+
+// Memory accounting, in KiB.
+//
+// Plain RSS is the wrong headline number for a GPU-accelerated process: on this
+// machine ~200 MB of it is shared, read-only pages of the Mesa/NVIDIA stack that
+// every accelerated process maps, Electron included. Charging that to the app
+// would flatter nobody and mislead everyone. `MU_MEM_PRIVATE` (Private_Dirty) is
+// what this process actually costs the system; `MU_MEM_PSS` is its fair share of
+// everything it touches. The benchmark quotes all three.
+enum { MU_MEM_RSS = 0, MU_MEM_PSS = 1, MU_MEM_PRIVATE = 2, MU_MEM_ANON = 3 };
+
+static int read_kb(const char *path, const char *key) {
+  FILE *f = fopen(path, "r");
+  if (!f) return MU_ERR_PLATFORM;
+  size_t klen = strlen(key);
+  char line[256];
+  int kb = MU_ERR_PLATFORM;
+  while (fgets(line, sizeof(line), f)) {
+    if (strncmp(line, key, klen) == 0) { kb = atoi(line + klen); break; }
+  }
+  fclose(f);
+  return kb;
+}
+
+int mu_mem_kb(int which) {
+  switch (which) {
+    case MU_MEM_RSS:     return read_kb("/proc/self/status", "VmRSS:");
+    case MU_MEM_PSS:     return read_kb("/proc/self/smaps_rollup", "Pss:");
+    case MU_MEM_PRIVATE: return read_kb("/proc/self/smaps_rollup", "Private_Dirty:");
+    case MU_MEM_ANON:    return read_kb("/proc/self/smaps_rollup", "Pss_Anon:");
+    default: return MU_ERR_ARG;
+  }
+}
+
+int mu_rss_kb(void) { return mu_mem_kb(MU_MEM_RSS); }
+
+int mu_quit(void) {
+  for (int i = 0; i < MU_TEXT_CACHE; i++)
+    if (g_text[i].used) { SDL_DestroyTexture(g_text[i].tex); g_text[i].used = 0; }
+  for (int i = 0; i < MU_MAX_FONT; i++)
+    if (g_font[i].used) { TTF_CloseFont(g_font[i].f); g_font[i].used = 0; }
+  for (int i = 0; i < MU_MAX_WIN; i++)
+    if (g_win[i].used) { SDL_DestroyRenderer(g_win[i].r); SDL_DestroyWindow(g_win[i].w); g_win[i].used = 0; }
+  if (g_ready) { TTF_Quit(); SDL_Quit(); g_ready = 0; }
+  return MU_OK;
+}

@@ -1,0 +1,103 @@
+// Font registry. Faces are expensive to open and there are only a handful of
+// distinct (size, weight) pairs in a real UI, so they are opened once and kept
+// for the process lifetime rather than reference counted per node.
+
+import {
+  fontAddFallback,
+  fontAscent,
+  fontClose,
+  fontLineHeight,
+  fontOpen,
+  textFit,
+  textWidth
+} from "./native.js";
+
+const REGULAR = "LiberationSans-Regular.ttf";
+const BOLD = "LiberationSans-Bold.ttf";
+
+// Faces chained behind every size so glyphs the Latin font lacks still render.
+//
+// Opt-in, and deliberately empty by default: a TTF_Font is per-size, so every
+// distinct (size, weight) in the UI opens its own instance of each fallback. The
+// CJK collection alone is 19 MB on disk and measured at ~14 MB of private memory
+// across a handful of sizes — too much to charge every Latin-only app for a
+// script it will never draw.
+let fallbacks: string[] = [];
+
+/** Call before the first `get()`; faces already open are not retro-fitted. */
+export function useFallbacks(paths: string[]): void { fallbacks = paths; }
+
+/** The system CJK + symbol faces, for apps that actually need them. */
+export const SYSTEM_FALLBACKS: string[] = [
+  "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+  "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf"
+];
+
+class Entry {
+  size: number;
+  bold: boolean;
+  handle: number;
+  lineHeight: number;
+  ascent: number;
+  constructor(size: number, bold: boolean, handle: number, lineHeight: number, ascent: number) {
+    this.size = size; this.bold = bold; this.handle = handle;
+    this.lineHeight = lineHeight; this.ascent = ascent;
+  }
+}
+
+const entries: Entry[] = [];
+let scale = 1.0;
+
+/** Fonts are rasterised at physical pixel size so text stays sharp on HiDPI. */
+export function setScale(s: number): void {
+  if (s > 0) scale = s;
+}
+
+function open(size: number, bold: boolean): Entry {
+  const px = Math.round(size * scale);
+  const handle = fontOpen(bold ? BOLD : REGULAR, px);
+  for (let i = 0; i < fallbacks.length; i++) {
+    // A missing fallback is not fatal — it only means rarer glyphs come out as
+    // tofu, which is better than refusing to start.
+    try {
+      fontAddFallback(handle, fontOpen(fallbacks[i]!, px));
+    } catch (e) {
+      // intentionally ignored
+    }
+  }
+  const e = new Entry(size, bold, handle, fontLineHeight(handle), fontAscent(handle));
+  entries.push(e);
+  return e;
+}
+
+export function get(size: number, bold: boolean): number {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.size === size && e.bold === bold) return e.handle;
+  }
+  return open(size, bold).handle;
+}
+
+function entryOf(size: number, bold: boolean): Entry {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.size === size && e.bold === bold) return e;
+  }
+  return open(size, bold);
+}
+
+export function lineHeight(size: number, bold: boolean): number { return entryOf(size, bold).lineHeight; }
+export function ascent(size: number, bold: boolean): number { return entryOf(size, bold).ascent; }
+export function width(size: number, bold: boolean, text: string): number {
+  return textWidth(entryOf(size, bold).handle, text);
+}
+/** Byte count of `text` that fits in `maxW` pixels. */
+export function fit(size: number, bold: boolean, text: string, maxW: number): number {
+  return textFit(entryOf(size, bold).handle, text, maxW);
+}
+
+export function closeAll(): void {
+  for (let i = 0; i < entries.length; i++) fontClose(entries[i]!.handle);
+  // `entries.length = 0` is not lowerable; splice is the supported truncation.
+  entries.splice(0, entries.length);
+}

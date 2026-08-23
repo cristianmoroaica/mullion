@@ -1,0 +1,63 @@
+{
+  "ffi_format": 3,
+  "functions": [
+    { "name": "muInit", "symbol": "mu_init", "params": [], "returns": "i32" },
+    { "name": "muQuit", "symbol": "mu_quit", "params": [], "returns": "i32" },
+
+    { "name": "muWindowCreate", "symbol": "mu_window_create",
+      "params": ["i32", "i32", "string", "i32"], "returns": "i32" },
+    { "name": "muWindowDestroy", "symbol": "mu_window_destroy", "params": ["i32"], "returns": "i32" },
+    { "name": "muWindowWidth", "symbol": "mu_window_width", "params": ["i32"], "returns": "i32" },
+    { "name": "muWindowHeight", "symbol": "mu_window_height", "params": ["i32"], "returns": "i32" },
+    { "name": "muWindowScaleX1000", "symbol": "mu_window_scale_x1000", "params": ["i32"], "returns": "i32" },
+    { "name": "muWindowSetTitle", "symbol": "mu_window_set_title", "params": ["i32", "string"], "returns": "i32" },
+
+    { "name": "muFontOpen", "symbol": "mu_font_open", "params": ["string", "i32"], "returns": "i32" },
+    { "name": "muFontAddFallback", "symbol": "mu_font_add_fallback", "params": ["i32", "i32"], "returns": "i32" },
+    { "name": "muFontLineHeight", "symbol": "mu_font_line_height", "params": ["i32"], "returns": "i32" },
+    { "name": "muFontAscent", "symbol": "mu_font_ascent", "params": ["i32"], "returns": "i32" },
+    { "name": "muFontClose", "symbol": "mu_font_close", "params": ["i32"], "returns": "i32" },
+    { "name": "muTextWidth", "symbol": "mu_text_width", "params": ["i32", "string"], "returns": "i32" },
+    { "name": "muTextFit", "symbol": "mu_text_fit", "params": ["i32", "string", "i32"], "returns": "i32" },
+
+    { "name": "muClear", "symbol": "mu_clear", "params": ["i32", "u8", "u8", "u8"], "returns": "i32" },
+    { "name": "muFillRect", "symbol": "mu_fill_rect",
+      "params": ["i32", "i32", "i32", "i32", "i32", "u8", "u8", "u8", "u8"], "returns": "i32" },
+    { "name": "muFillRoundRect", "symbol": "mu_fill_round_rect",
+      "params": ["i32", "i32", "i32", "i32", "i32", "i32", "u8", "u8", "u8", "u8"], "returns": "i32" },
+    { "name": "muStrokeRect", "symbol": "mu_stroke_rect",
+      "params": ["i32", "i32", "i32", "i32", "i32", "i32", "u8", "u8", "u8", "u8"], "returns": "i32" },
+    { "name": "muClipSet", "symbol": "mu_clip_set",
+      "params": ["i32", "i32", "i32", "i32", "i32"], "returns": "i32" },
+    { "name": "muClipClear", "symbol": "mu_clip_clear", "params": ["i32"], "returns": "i32" },
+    { "name": "muDrawText", "symbol": "mu_draw_text",
+      "params": ["i32", "i32", "i32", "i32", "string", "u8", "u8", "u8", "u8"], "returns": "i32" },
+    { "name": "muPresent", "symbol": "mu_present", "params": ["i32"], "returns": "i32" },
+
+    { "name": "muPumpEvents", "symbol": "mu_pump_events",
+      "params": [
+        { "callback": { "id": "ev",
+                        "params": ["i32", "i32", "i32", "i32", "i32", "cstring", { "context": "ev" }],
+                        "returns": "void", "lifetime": "call", "invoke": "script-thread" } },
+        { "context": "ev" }
+      ], "returns": "i32" },
+    { "name": "muWaitEvents", "symbol": "mu_wait_events",
+      "params": [
+        "i32",
+        { "callback": { "id": "ev",
+                        "params": ["i32", "i32", "i32", "i32", "i32", "cstring", { "context": "ev" }],
+                        "returns": "void", "lifetime": "call", "invoke": "script-thread" } },
+        { "context": "ev" }
+      ], "returns": "i32" },
+
+    { "name": "muTextInput", "symbol": "mu_text_input", "params": ["i32", "i32"], "returns": "i32" },
+    { "name": "muSetCursor", "symbol": "mu_set_cursor", "params": ["i32"], "returns": "i32" },
+    { "name": "muCacheStats", "symbol": "mu_cache_stats", "params": ["i32"], "returns": "i32" },
+    { "name": "muTicks", "symbol": "mu_ticks", "params": [], "returns": "i32" },
+    { "name": "muRssKb", "symbol": "mu_rss_kb", "params": [], "returns": "i32" },
+    { "name": "muMemKb", "symbol": "mu_mem_kb", "params": ["i32"], "returns": "i32" },
+    { "name": "muCapture", "symbol": "mu_capture", "params": ["i32", "string"], "returns": "i32" }
+  ],
+  "libraries": ["../native/libmullion.a"],
+  "system_libraries": ["SDL3", "SDL3_ttf"]
+}
