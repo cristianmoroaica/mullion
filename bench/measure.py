@@ -205,8 +205,10 @@ if __name__ == "__main__":
     print(f"  electron {e_ms:7.0f} ms   ({e_ms / m_ms:.1f}x slower)")
 
     print("\n=== idle cost (window open, nobody touching it)")
-    idle_cpu("mullion", [os.path.join(repo, "out/tasks")], 3, 5)
-    idle_cpu("electron", ["/usr/lib/electron43/electron", os.path.join(here, "electron-tasks")], 5, 5)
+    # 20 s, not 5: at a five-second window the numbers are jiffy noise and the
+    # two sides swap places between runs.
+    idle_cpu("mullion", [os.path.join(repo, "out/tasks")], 3, 20)
+    idle_cpu("electron", ["/usr/lib/electron43/electron", os.path.join(here, "electron-tasks")], 5, 20)
 
     print("\n=== on disk (what has to be shipped)")
     m_size = os.path.getsize(os.path.join(repo, "out/tasks"))

@@ -155,6 +155,112 @@ function testHitTest(): void {
   eq("point outside the root misses", hitTest(t, root, 500, 500, 0), -1);
 }
 
+// ---- when children want more room than there is, the clipping ones give it up.
+// Without shrink a scroll container is laid out at its content height, so its
+// overflow is always zero and it can never scroll.
+function testShrink(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  const a = makeBox(t, styled());
+  const b = makeBox(t, styled());
+  t.node(a).style.height = 400;
+  t.node(a).style.clip = true;
+  t.node(b).style.height = 400;
+  t.node(b).style.clip = true;
+  t.append(root, a);
+  t.append(root, b);
+  layout(t, 100, 200);
+  eq("clipping children shrink to fit the container", t.node(a).h + t.node(b).h, 200);
+
+  // A declared minimum is a floor that shrink must respect.
+  const t2 = new Tree();
+  const root2 = makeBox(t2, styled());
+  t2.root = root2;
+  const s1 = styled();
+  s1.height = 400;
+  s1.clip = true;
+  s1.minHeight = 150;
+  const c = makeBox(t2, s1);
+  const d = makeBox(t2, styled());
+  t2.node(d).style.height = 400;
+  t2.node(d).style.clip = true;
+  t2.append(root2, c);
+  t2.append(root2, d);
+  layout(t2, 100, 200);
+  ok("shrink respects minHeight", t2.node(c).h >= 150);
+}
+
+// ---- an explicit size is honoured even under pressure. CSS would shrink a
+// fixed-height flex item and make you write flex-shrink: 0; here the declared
+// size wins, which is what an app author means by `height: 40`.
+function testExplicitSizeIsFixed(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  const a = makeBox(t, styled());
+  const b = makeBox(t, styled());
+  t.node(a).style.height = 400;
+  t.node(b).style.height = 400;
+  t.append(root, a);
+  t.append(root, b);
+  layout(t, 100, 200);
+  eq("first keeps its declared height", t.node(a).h, 400);
+  eq("second keeps its declared height", t.node(b).h, 400);
+}
+
+// A long list must not flatten its siblings: only the clipping child gives up
+// space. This is CSS's `min-height: auto`, and losing it squashes the toolbar.
+function testShrinkSpares_NonClippingSiblings(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+
+  const headerS = styled();
+  headerS.height = 40;
+  const header = makeBox(t, headerS);
+  t.append(root, header);
+
+  const toolbar = makeBox(t, styled());
+  t.node(toolbar).style.height = 40;
+  t.append(root, toolbar);
+
+  const listS = styled();
+  listS.grow = 1;
+  const list = t.create(TAG_SCROLL, listS);
+  t.append(root, list);
+  for (let i = 0; i < 30; i++) {
+    const cs = styled();
+    cs.height = 40;
+    t.append(list, makeBox(t, cs));
+  }
+
+  layout(t, 300, 300);
+  eq("header keeps its height", t.node(header).h, 40);
+  eq("toolbar keeps its height", t.node(toolbar).h, 40);
+  eq("the clipping child absorbs the overflow", t.node(list).h, 220);
+}
+
+function testScrollOverflow(): void {
+  const t = new Tree();
+  const rootS = styled();
+  const root = makeBox(t, rootS);
+  t.root = root;
+  const listS = styled();
+  listS.grow = 1;
+  const list = t.create(TAG_SCROLL, listS);
+  t.append(root, list);
+  for (let i = 0; i < 20; i++) {
+    const cs = styled();
+    cs.height = 40;
+    const id = makeBox(t, cs);
+    t.append(list, id);
+  }
+  layout(t, 200, 300);
+  ok("a grown scroll container is bounded by its parent", t.node(list).h <= 300);
+  ok("so it actually has overflow to scroll", t.node(list).contentH > t.node(list).h);
+}
+
 // ---- scroll offset is clamped to the overflow, never past it
 function testScrollClamp(): void {
   const t = new Tree();
@@ -207,6 +313,10 @@ testJustifyBetween();
 testWrapFits();
 testWrapLongWord();
 testHitTest();
+testShrink();
+testExplicitSizeIsFixed();
+testShrinkSpares_NonClippingSiblings();
+testScrollOverflow();
 testScrollClamp();
 testTextMeasure();
 testColor();

@@ -70,6 +70,30 @@ seed
 drive "click:689,84|shot:$SHOTS/hide-done.bmp"
 check "hiding done does not mutate data" "$(wc -l < "$DATA")" "3"
 
+echo "e2e: Tab moves focus to the first control"
+seed
+drive "key:9|type:Typed via keyboard|click:595,84"
+check "typing after Tab reached the field" "$(tail -1 "$DATA" | cut -d'|' -f3)" "Typed via keyboard"
+
+echo "e2e: the wheel scrolls the list"
+mkdir -p "$(dirname "$DATA")"
+: > "$DATA"
+for i in $(seq 1 40); do printf '%d|0|Task %d\n' "$i" "$i" >> "$DATA"; done
+drive "shot:$SHOTS/scroll-top.bmp|wheel:-500|wheel:-500|shot:$SHOTS/scroll-down.bmp"
+# The pointer starts at 0,0 which is outside the list, so the wheel is aimed at
+# it first; without that the event has no scrollable ancestor to act on.
+drive "click:380,300|shot:$SHOTS/aim-top.bmp|wheel:-500|wheel:-500|shot:$SHOTS/aim-down.bmp"
+# ImageMagick builds with HDRI report AE as a float, so compare numerically.
+diff_px=$(magick compare -metric AE "$SHOTS/aim-top.bmp" "$SHOTS/aim-down.bmp" null: 2>&1 | cut -d' ' -f1)
+if awk "BEGIN { exit !(${diff_px:-0} > 1000) }"; then
+  echo "  ok   wheel moved the list content ($diff_px pixels changed)"
+  pass=$((pass + 1))
+else
+  echo "  FAIL wheel did not scroll (only ${diff_px:-0} pixels changed)"
+  fail=$((fail + 1))
+fi
+check "scrolling does not mutate data" "$(wc -l < "$DATA")" "40"
+
 echo
 echo "e2e: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

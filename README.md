@@ -18,12 +18,12 @@ built twice. Measured by `bench/measure.py`, median of three warm runs.
 
 | | Mullion | Electron | |
 |---|---|---|---|
-| private memory | **20.5 MiB** | 107.8 MiB | 5.3× |
-| proportional set size | **52.8 MiB** | 349.6 MiB | 6.6× |
+| private memory | **20.5 MiB** | 106.9 MiB | 5.2× |
+| proportional set size | **52.8 MiB** | 349.9 MiB | 6.6× |
 | processes | **1** | 7 | |
 | startup to first frame | **114 ms** | 615 ms | 5.4× |
-| idle CPU, window open | 0.20% | 0.20% | tie |
-| shipped on disk | **0.5 MiB** | 332.7 MiB | 617× |
+| idle CPU, window open | **0.00%** | 0.30% | |
+| shipped on disk | **0.5 MiB** | 332.7 MiB | 613× |
 
 Memory is reported as `Private_Dirty` and PSS, never RSS. On a GPU-accelerated
 process roughly 200 MB of RSS is shared, read-only Mesa/NVIDIA pages that every
@@ -99,12 +99,14 @@ scriptc's FFI ABI rather than by preference:
 - string parameters arrive as `(const uint8_t *, size_t)` borrowed for the call;
 - callbacks are call-scoped, so events are **pulled** by the loop, never pushed.
 
-The loop blocks in `SDL_WaitEventTimeout` when nothing is happening, so an idle
-window costs essentially no CPU. That is table stakes rather than an advantage:
-measured over five idle seconds, Electron sits at the same 0.2% of one core.
+The loop blocks in `SDL_WaitEventTimeout` when nothing is happening. Over a
+twenty-second idle window that is 0.00% of one core — below what jiffy accounting
+can resolve — against Electron's steady 0.30%. Small in absolute terms, but it is
+measured in `bench/measure.py` rather than asserted, and at a five-second window
+the two sides swapped places between runs, so the short measurement was noise.
+
 A native binary that spun at 60 Hz over a static screen would have given away
-most of the efficiency this project exists to show, so it is measured in
-`bench/measure.py` rather than asserted.
+most of the efficiency this project exists to show.
 
 Text runs are rasterised once and cached natively, keyed by (font, colour,
 string). The painter is immediate-mode with no retained scene graph; the cache is
@@ -128,7 +130,7 @@ Point `MULLION_SCRIPTC` at the patched CLI; it defaults to
 ```sh
 npm install
 ./scripts/build.sh        # shim, compiler, apps, tests
-./tests/run.sh            # toolchain guard, 25 unit assertions, 10 e2e tests
+./tests/run.sh            # toolchain guard, 34 unit assertions, 13 e2e tests
 python3 bench/measure.py   # the table above
 ./out/tasks
 ```
@@ -143,7 +145,13 @@ MULLION_DRIVE="click:285,84|type:Delta|click:595,84|shot:/tmp/a.bmp" ./out/tasks
 
 ## Alpha scope
 
-Present: flex layout (one axis per container, grow, gap, padding, alignment),
+Layout follows CSS flexbox where that is predictable and departs where it is not:
+an item with a declared `height` keeps it under pressure instead of being
+squashed, and only a clipping box — a `scroll`, or anything with `clip` — gives up
+space when a container overflows. In CSS you would reach for `flex-shrink: 0` and
+`min-height: 0` to get the same result.
+
+Present: flex layout (one axis per container, grow, shrink, gap, padding, alignment),
 clipping, scroll containers with wheel and carried offsets, hit testing, hover,
 press, focus and tab order, text input with backspace, wrapped and measured text
 with optional font fallback, HiDPI, rounded rectangles and borders, disk
