@@ -5,5 +5,7 @@ build/
 *.a
 *.ll
 *.bc
+/out
 /apps/*/out
+/apps/*/.mullion
 /bench/out
