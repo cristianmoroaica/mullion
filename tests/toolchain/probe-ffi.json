@@ -1,0 +1,10 @@
+{
+  "ffi_format": 1,
+  "functions": [
+    { "name": "muInit", "symbol": "mu_init", "params": [], "returns": "i32" },
+    { "name": "muTicks", "symbol": "mu_ticks", "params": [], "returns": "i32" },
+    { "name": "muQuit", "symbol": "mu_quit", "params": [], "returns": "i32" }
+  ],
+  "libraries": ["../../native/libmullion.a"],
+  "system_libraries": ["SDL3", "SDL3_ttf"]
+}

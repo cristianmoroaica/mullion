@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The whole suite: toolchain guard, native unit tests, end-to-end interaction.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+status=0
+
+echo "toolchain"
+./tests/toolchain.sh || status=1
+
+echo
+echo "unit"
+if SDL_VIDEODRIVER=offscreen ./out/unit; then :; else status=1; fi
+
+echo
+./tests/e2e.sh || status=1
+
+echo
+[ $status -eq 0 ] && echo "ALL TESTS PASSED" || echo "SUITE FAILED"
+exit $status

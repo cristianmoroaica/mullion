@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Builds everything: the C shim, the TSX compiler, and every app.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+bash scripts/build-native.sh
+node_modules/.bin/tsc -p compiler/tsconfig.json
+echo "built compiler/dist"
+
+SCRIPTC="${MULLION_SCRIPTC:-../scriptc-fork/packages/cli/dist/bootstrap.js}"
+mkdir -p out
+
+node compiler/dist/cli.js build apps/tasks/main.tsx -o out/tasks
+node "$SCRIPTC" build apps/demo/main.ts --ffi runtime/ffi.json -o out/demo >/dev/null
+node "$SCRIPTC" build tests/unit/main.ts --ffi runtime/ffi.json -o out/unit >/dev/null
+clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
+
+ls -la out/tasks out/demo out/unit

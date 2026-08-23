@@ -96,6 +96,14 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
   const exitAfterRaw = process.env["MULLION_EXIT_AFTER"];
   const exitAfter = exitAfterRaw === undefined ? 0 : parseInt(exitAfterRaw, 10);
 
+  // A scripted input driver, for end-to-end tests. Actions run through the same
+  // hit testing, focus and handler dispatch that real events do, so a test that
+  // clicks a button exercises the path a user's click takes.
+  //   MULLION_DRIVE="click:120,80|type:write the docs|click:640,84|shot:/tmp/a.bmp"
+  const driveRaw = process.env["MULLION_DRIVE"];
+  const drive: string[] = driveRaw === undefined || driveRaw.length === 0 ? [] : driveRaw.split("|");
+  let driveAt = 0;
+
   const io = input;
   let tree = new Tree();
   let width = windowWidth(win);
@@ -127,6 +135,41 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
       if (exitAfter > 0 && stats.frames >= exitAfter) { running = false; break; }
     }
 
+    // Drain the script before blocking for real input.
+    if (driveAt < drive.length) {
+      const out = new Dispatch();
+      const action = drive[driveAt]!;
+      driveAt++;
+      const colon = action.indexOf(":");
+      const verb = colon < 0 ? action : action.substring(0, colon);
+      const arg = colon < 0 ? "" : action.substring(colon + 1);
+      if (verb === "click") {
+        const comma = arg.indexOf(",");
+        const x = parseInt(arg.substring(0, comma), 10);
+        const y = parseInt(arg.substring(comma + 1), 10);
+        mouseMove(tree, io, out, x, y);
+        mouseDown(tree, io, out, x, y);
+        mouseUp(tree, io, out, x, y);
+      } else if (verb === "type") {
+        dispatchTextInput(tree, io, out, arg);
+      } else if (verb === "key") {
+        keyDown(tree, io, out, parseInt(arg, 10), 0);
+      } else if (verb === "wheel") {
+        wheel(tree, io, out, parseInt(arg, 10));
+      } else if (verb === "shot") {
+        // Re-paint without swapping: after a present the back buffer holds
+        // undefined pixels, so a capture taken then reads garbage.
+        paint(tree, win, width, height, cfg.background, false);
+        capture(win, arg);
+        present(win);
+      } else {
+        throw new Error("mullion: unknown drive action '" + verb + "'");
+      }
+      if (out.quit) running = false;
+      needsRedraw = true;
+      continue;
+    }
+
     const out = new Dispatch();
     // 250 ms is a liveness floor, not a frame budget: it only bounds how long
     // the loop can sit blocked when nothing at all arrives.
@@ -155,6 +198,10 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
 
     if (out.quit) running = false;
     if (out.redraw) needsRedraw = true;
+    // Under a frame budget the loop must keep drawing even when nothing arrives;
+    // otherwise a headless run blocks forever waiting for an event that a
+    // compositor would have sent and an offscreen driver never will.
+    if (exitAfter > 0) needsRedraw = true;
   }
 
   stats.rssKb = nativeRssKb();

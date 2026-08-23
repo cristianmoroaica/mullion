@@ -41,6 +41,18 @@ function clickableAncestor(t: Tree, id: number): number {
   return -1;
 }
 
+/** Focus follows anything interactive, not just click targets: a text field
+ *  handles input but has no onClick, and clicking it must still focus it. */
+function focusableAncestor(t: Tree, id: number): number {
+  let cur = id;
+  while (cur >= 0) {
+    const node = t.node(cur);
+    if (node.onClick >= 0 || node.onInput >= 0) return cur;
+    cur = node.parent;
+  }
+  return -1;
+}
+
 function scrollableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
@@ -75,14 +87,17 @@ export class Dispatch {
 export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
   if (t.root < 0) return;
   const hit = hitTest(t, t.root, x, y, 0);
-  const target = hit >= 0 ? clickableAncestor(t, hit) : -1;
-  if (target < 0) {
+  const focusTarget = hit >= 0 ? focusableAncestor(t, hit) : -1;
+  if (focusTarget < 0) {
     if (io.focusKey.length > 0) { io.focusKey = ""; out.redraw = true; }
+    io.pressedKey = "";
     return;
   }
-  const node = t.node(target);
-  io.pressedKey = node.key;
-  io.focusKey = node.key;
+  io.focusKey = t.node(focusTarget).key;
+
+  // Press tracking is separate: only click targets can be "held".
+  const clickTarget = clickableAncestor(t, hit);
+  io.pressedKey = clickTarget >= 0 ? t.node(clickTarget).key : "";
   out.redraw = true;
 }
 
@@ -169,7 +184,7 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
     return;
   }
   if (key === KEY_BACKSPACE && node.onInput >= 0) {
-    const v = node.text;
+    const v = node.value;
     if (v.length > 0) {
       t.inputHandlers[node.onInput]!(v.substring(0, v.length - 1));
       out.redraw = true;
@@ -182,6 +197,6 @@ export function textInput(t: Tree, io: Input, out: Dispatch, s: string): void {
   if (focused < 0) return;
   const node = t.node(focused);
   if (node.onInput < 0) return;
-  t.inputHandlers[node.onInput]!(node.text + s);
+  t.inputHandlers[node.onInput]!(node.value + s);
   out.redraw = true;
 }

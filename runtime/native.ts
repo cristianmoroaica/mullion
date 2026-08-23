@@ -147,7 +147,9 @@ export function waitEvents(timeoutMs: number,
 }
 
 export function textInput(win: number, enabled: boolean): void { check(muTextInput(win, enabled ? 1 : 0), "text input"); }
-export function setCursor(shape: number): void { check(muSetCursor(shape), "cursor"); }
+/** Best effort: a platform with no cursor concept (or a headless driver) is not
+ *  a reason to bring the app down over a pointer shape. */
+export function setCursor(shape: number): void { muSetCursor(shape); }
 export function cacheHits(): number { return muCacheStats(0); }
 export function cacheMisses(): number { return muCacheStats(1); }
 export function cacheEvictions(): number { return muCacheStats(2); }

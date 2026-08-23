@@ -66,6 +66,7 @@ export function input(style: Style, key: string, value: string, placeholder: str
   // The node's `text` is what gets painted and what backspace edits, so an empty
   // field shows the placeholder while the handler still receives the real value.
   t.node(id).text = value.length === 0 ? placeholder : value;
+  t.node(id).value = value;
   attach(id, key, []);
   t.onInput(id, onInput);
   return id;

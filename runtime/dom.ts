@@ -99,6 +99,9 @@ export class Node {
   /** Stable identity across re-renders; drives reconciliation and focus. */
   key: string = "";
   text: string = "";
+  /** For editable nodes, the real content. `text` is what gets painted, which
+   *  for an empty field is the placeholder — editing must not append to that. */
+  value: string = "";
   style: Style;
   children: number[] = [];
   /** Arena index of the parent, or -1 for the root. Never an object reference. */

@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tasks</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 22px; font: 15px/1.4 "Liberation Sans", sans-serif;
+         background: #f6f6f8; color: #181a20; display: flex; flex-direction: column; gap: 16px;
+         height: 100vh; }
+  header { display: flex; align-items: center; gap: 12px; }
+  h1 { flex: 1; margin: 0; font-size: 24px; }
+  .meta { font-size: 13px; color: #6e7482; }
+  .controls { display: flex; gap: 10px; align-items: center; }
+  input { flex: 1; height: 40px; border-radius: 9px; padding: 0 12px;
+          border: 1px solid #dcdfe7; background: #fff; font: inherit; }
+  button { border: 0; border-radius: 9px; padding: 11px 20px; font: inherit;
+           font-weight: 700; background: #4060dc; color: #fff; cursor: pointer; }
+  button.ghost { background: #fff; border: 1px solid #dcdfe7; color: #3a3f4c; font-weight: 400; }
+  .list { flex: 1; overflow-y: auto; background: #fff; border: 1px solid #e2e4ea;
+          border-radius: 12px; padding: 8px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 8px; }
+  .chk { width: 30px; height: 30px; border-radius: 8px; border: 1px solid #d3d6df;
+         background: #fff; padding: 0; color: #fff; font-weight: 700; }
+  .chk.on { background: #4060dc; }
+  .title { flex: 1; }
+  .title.done { color: #9aa0ae; }
+  .del { background: #f2f3f6; color: #6e7482; font-size: 13px; font-weight: 400; padding: 6px 10px; }
+</style>
+<header><h1>Tasks</h1><div class="meta" id="meta"></div></header>
+<div class="controls">
+  <input id="draft" placeholder="What needs doing?">
+  <button id="add">Add</button>
+  <button id="toggle" class="ghost">Hide done</button>
+</div>
+<div class="list" id="list"></div>
+<script>
+let tasks = [], showDone = true;
+const el = (id) => document.getElementById(id);
+function render() {
+  el("meta").textContent = `${tasks.filter(t => t.done).length} / ${tasks.length} done`;
+  el("toggle").textContent = showDone ? "Hide done" : "Show done";
+  el("list").replaceChildren(...tasks.filter(t => showDone || !t.done).map((t) => {
+    const row = document.createElement("div"); row.className = "row";
+    const chk = document.createElement("button");
+    chk.className = "chk" + (t.done ? " on" : ""); chk.textContent = t.done ? "✓" : "";
+    chk.onclick = () => { t.done = !t.done; window.api.save(tasks); render(); };
+    const title = document.createElement("div");
+    title.className = "title" + (t.done ? " done" : ""); title.textContent = t.title;
+    const del = document.createElement("button");
+    del.className = "del"; del.textContent = "Delete";
+    del.onclick = () => { tasks = tasks.filter((x) => x !== t); window.api.save(tasks); render(); };
+    row.append(chk, title, del); return row;
+  }));
+}
+el("add").onclick = () => {
+  const v = el("draft").value.trim(); if (!v) return;
+  tasks.push({ id: Math.max(0, ...tasks.map(t => t.id)) + 1, title: v, done: false });
+  el("draft").value = ""; window.api.save(tasks); render();
+};
+el("toggle").onclick = () => { showDone = !showDone; render(); };
+window.api.load().then((t) => { tasks = t; render(); });
+</script>
