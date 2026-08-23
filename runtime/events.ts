@@ -15,6 +15,10 @@ export class Input {
   pressedKey: string = "";
 }
 
+/** Live pointer and focus state. Lives here rather than in the loop so the
+ *  painter can read focus without importing the loop that drives it. */
+export const input = new Input();
+
 /** Deepest node containing the point, respecting scroll offsets and clipping. */
 export function hitTest(t: Tree, id: number, px: number, py: number, offsetY: number): number {
   const node = t.node(id);

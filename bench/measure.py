@@ -86,6 +86,43 @@ def run_once(cmd, settle, env=None):
     return best, best_procs
 
 
+def cpu_ticks(root):
+    """Sum of user+system jiffies across the process tree."""
+    total = 0
+    for pid in children(root):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                parts = f.read().rsplit(") ", 1)[1].split()
+            total += int(parts[11]) + int(parts[12])
+        except (OSError, IndexError):
+            pass
+    return total
+
+
+def idle_cpu(name, cmd, settle, window, env=None):
+    """CPU burned while the window sits there with nobody touching it.
+
+    A toolkit that re-renders at 60 Hz over a static screen gives away most of
+    the efficiency it claims, so this is measured rather than asserted."""
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=e)
+    time.sleep(settle)
+    before = cpu_ticks(p.pid)
+    time.sleep(window)
+    after = cpu_ticks(p.pid)
+    p.terminate()
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+    hz = os.sysconf("SC_CLK_TCK")
+    seconds = (after - before) / hz
+    print(f"  {name:<9} {seconds / window * 100:6.2f}% of one core over {window:.0f}s idle")
+    return seconds / window * 100
+
+
 def bench(name, cmd, runs, settle, env=None):
     results = []
     procs = []
@@ -166,6 +203,10 @@ if __name__ == "__main__":
                       {"BENCH_EXIT_ON_PAINT": "1"})
     print(f"  mullion  {m_ms:7.0f} ms")
     print(f"  electron {e_ms:7.0f} ms   ({e_ms / m_ms:.1f}x slower)")
+
+    print("\n=== idle cost (window open, nobody touching it)")
+    idle_cpu("mullion", [os.path.join(repo, "out/tasks")], 3, 5)
+    idle_cpu("electron", ["/usr/lib/electron43/electron", os.path.join(here, "electron-tasks")], 5, 5)
 
     print("\n=== on disk (what has to be shipped)")
     m_size = os.path.getsize(os.path.join(repo, "out/tasks"))

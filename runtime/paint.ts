@@ -12,6 +12,7 @@ import {
   TAG_TEXT,
   Tree
 } from "./dom.js";
+import { input } from "./events.js";
 import { get, lineHeight, width } from "./fonts.js";
 import {
   clear,
@@ -79,6 +80,14 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
         tx += innerW - width(s.fontSize, s.bold, line);
       }
       drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, s.color.a);
+
+      // Caret for the focused field, parked at the end of the last line. It does
+      // not blink: blinking needs a timer, and a timer would wake the loop for a
+      // screen that is otherwise not changing.
+      if (node.tag === TAG_INPUT && node.key === input.focusKey && i === node.lines.length - 1) {
+        const caretX = tx + width(s.fontSize, s.bold, node.value);
+        fillRect(win, caretX + 1, ty + 1, 2, lh - 2, s.color.r, s.color.g, s.color.b, 220);
+      }
       ty += lh;
     }
   }

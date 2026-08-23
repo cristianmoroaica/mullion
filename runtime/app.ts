@@ -8,7 +8,7 @@
 import { Color, Tree, rgb } from "./dom.js";
 import {
   Dispatch,
-  Input,
+  input,
   carryScroll,
   keyDown,
   mouseDown,
@@ -74,14 +74,14 @@ export class Stats {
 
 export const stats = new Stats();
 
+/** Live pointer and focus state, re-exported so an app can style hover, pressed
+ *  and focused controls — the equivalent of :hover and :focus, resolved in the
+ *  app rather than in a stylesheet. */
+export { input };
+
 /** Set by `invalidate()`; the loop repaints on the next turn. */
 let needsRedraw = true;
 export function invalidate(): void { needsRedraw = true; }
-
-/** Live pointer and focus state. The render function reads this to style hover,
- *  pressed and focused controls — the equivalent of :hover and :focus, resolved
- *  in the app rather than in a stylesheet. */
-export const input = new Input();
 
 export function run(cfg: Config, render: (t: Tree) => number): void {
   init();

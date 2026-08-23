@@ -21,7 +21,8 @@ built twice. Measured by `bench/measure.py`, median of three warm runs.
 | private memory | **20.5 MiB** | 107.8 MiB | 5.3× |
 | proportional set size | **52.8 MiB** | 349.6 MiB | 6.6× |
 | processes | **1** | 7 | |
-| startup to first frame | **164 ms** | 615 ms | 3.8× |
+| startup to first frame | **114 ms** | 615 ms | 5.4× |
+| idle CPU, window open | 0.20% | 0.20% | tie |
 | shipped on disk | **0.5 MiB** | 332.7 MiB | 617× |
 
 Memory is reported as `Private_Dirty` and PSS, never RSS. On a GPU-accelerated
@@ -99,8 +100,11 @@ scriptc's FFI ABI rather than by preference:
 - callbacks are call-scoped, so events are **pulled** by the loop, never pushed.
 
 The loop blocks in `SDL_WaitEventTimeout` when nothing is happening, so an idle
-window costs no CPU and no wakeups. A native binary that spins at 60 Hz over a
-static screen would give away most of the efficiency this project exists to show.
+window costs essentially no CPU. That is table stakes rather than an advantage:
+measured over five idle seconds, Electron sits at the same 0.2% of one core.
+A native binary that spun at 60 Hz over a static screen would have given away
+most of the efficiency this project exists to show, so it is measured in
+`bench/measure.py` rather than asserted.
 
 Text runs are rasterised once and cached natively, keyed by (font, colour,
 string). The painter is immediate-mode with no retained scene graph; the cache is
