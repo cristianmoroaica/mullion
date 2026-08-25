@@ -54,6 +54,7 @@ import {
 } from "./native.js";
 import { paint } from "./paint.js";
 import { clearAll as clearTimers, nextDelay, tick as timerTick } from "./timers.js";
+import { busy as httpBusy, tick as httpTick } from "./http.js";
 
 export class Config {
   title: string = "mullion";
@@ -263,7 +264,12 @@ export function runLoop(): void {
     // liveness floor and the process is genuinely idle; with an animation
     // running it is however long remains until the next frame is due.
     const armed = nextDelay();
-    const timeout = armed < 0 ? 250 : (armed > 250 ? 250 : armed);
+    let timeout = armed < 0 ? 250 : (armed > 250 ? 250 : armed);
+    // A request completing on the worker thread is not an SDL event, so it
+    // cannot wake the sleep. While one is outstanding the loop polls often
+    // enough that a response feels immediate; when none is, the idle-cost
+    // property is untouched.
+    if (httpBusy() && timeout > 8) timeout = 8;
 
     waitEvents(timeout, (type: number, a: number, b: number, c: number, dd: number, sTxt: string) => {
       if (type === EV_QUIT) { out.quit = true; return; }
@@ -294,6 +300,10 @@ export function runLoop(): void {
     // callback that mutates state is guaranteed to be reflected in the next
     // frame rather than racing it.
     if (timerTick()) invalidateAll();
+    // Response callbacks run here, on the render thread, for the same reason
+    // timers do: whatever state they mutate is painted in the next frame. A
+    // completed request always redraws, so a callback need not ask.
+    if (httpTick()) invalidateAll();
 
     if (out.quit) running = false;
     if (out.redraw) invalidateAll();

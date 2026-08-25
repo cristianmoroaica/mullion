@@ -130,6 +130,27 @@ an entry holds a texture sized to its text run: the same 512 slots hold far more
 in a wide window than a narrow one, and LRU that only evicts to make room never
 gives the difference back.
 
+## Networking
+
+`native/http.c` is an asynchronous HTTP/1.1 client. Two constraints shaped it.
+
+Scalar-only returns mean a response body cannot come back through the FFI —
+pulling 200 KB one byte at a time would be 200,000 calls. The worker writes the
+body to a file and the script side reads it with `readFileSync`, which is one
+syscall whatever the size. And requests run on a worker thread polled from the
+loop, so a slow server stalls only its own request; callbacks fire on the render
+thread between dispatch and paint, exactly where timers fire, so state they
+mutate is painted in the next frame rather than racing it.
+
+Plain HTTP only. That is a boundary, not an omission: the case this exists for is
+a desktop app talking to a helper process on loopback, where a TLS stack buys no
+security and costs a dependency and a certificate story. An `https://` URL is
+**refused with its own error code**, never silently downgraded to plaintext.
+
+Failures are distinct codes rather than one generic error, so a caller can tell a
+refused connection from a URL that was never valid, and a `404` — a completed
+request the server answered clearly — from a transport failure.
+
 ## Toolchain requirement
 
 Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
@@ -170,12 +191,12 @@ space when a container overflows. In CSS you would reach for `flex-shrink: 0` an
 `min-height: 0` to get the same result.
 
 Present: flex layout (one axis per container, grow, shrink, gap, padding, alignment),
-clipping, scroll containers with wheel and carried offsets, hit testing, hover,
-press, focus and tab order, text input with backspace, wrapped and measured text
-with optional font fallback, HiDPI, rounded rectangles and borders, disk
-persistence, framebuffer capture.
+absolute positioning with z-order and opacity, clipping, scroll containers with
+wheel and carried offsets, hit testing, hover, press, focus and tab order, text
+input with selection and clipboard, caret movement, wrapped and measured text
+with optional font fallback, PNG and JPEG images with fill/contain/cover, several
+top-level windows from one process, timers and clock-driven animation, HTTP,
+HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture.
 
-Not yet: multiple windows from one app, images, absolute positioning, animation
-and timers, text selection and the clipboard, IME preedit, right-to-left text,
-accessibility, menus and dialogs, packaging beyond the bare binary. Linux and
-Wayland only.
+Not yet: TLS, IME preedit, right-to-left text, accessibility, menus and dialogs,
+packaging beyond the bare binary. Linux and Wayland only.

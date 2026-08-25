@@ -437,6 +437,40 @@
       "symbol": "mu_now_ms",
       "params": [],
       "returns": "f64"
+    },
+    {
+      "name": "muHttpBegin",
+      "symbol": "mu_http_begin",
+      "params": [
+        "string",
+        "string",
+        "string",
+        "string",
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muHttpPoll",
+      "symbol": "mu_http_poll",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muHttpClose",
+      "symbol": "mu_http_close",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muHttpActive",
+      "symbol": "mu_http_active",
+      "params": [],
+      "returns": "i32"
     }
   ],
   "libraries": [

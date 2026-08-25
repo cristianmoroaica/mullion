@@ -245,3 +245,24 @@ function decodeUtf8(b: number[]): string {
 /** Monotonic milliseconds since init. A double rather than the int32 `ticks()`
  *  returns, so animation clocks stay exact past the 24 days that would wrap. */
 export function nowMs(): number { return muNowMs(); }
+
+// ---------------------------------------------------------------- networking
+
+declare function muHttpBegin(method: string, url: string, headers: string,
+                             body: string, outPath: string): number;
+declare function muHttpPoll(handle: number): number;
+declare function muHttpClose(handle: number): number;
+declare function muHttpActive(): number;
+
+/** Start a request. Returns a handle, or a negative code if it could not be
+ *  started at all. `headers` is a raw block with each line CRLF-terminated;
+ *  the response body is written to `outPath`. */
+export function httpBegin(method: string, url: string, headers: string,
+                          body: string, outPath: string): number {
+  return muHttpBegin(method, url, headers, body, outPath);
+}
+
+/** 0 while in flight, the HTTP status once complete, negative on failure. */
+export function httpPoll(handle: number): number { return muHttpPoll(handle); }
+export function httpClose(handle: number): number { return muHttpClose(handle); }
+export function httpActive(): number { return muHttpActive(); }
