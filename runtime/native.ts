@@ -292,3 +292,36 @@ export function wsPending(handle: number): number { return muWsPending(handle); 
 export function wsTake(handle: number, path: string): number { return muWsTake(handle, path); }
 export function wsClose(handle: number): number { return muWsClose(handle); }
 export function wsActive(): number { return muWsActive(); }
+
+
+// ------------------------------------------------------------------ files
+
+// A drop is a begin, one file per path in the order dropped, then a complete.
+export const EV_DROP_BEGIN = 14;
+export const EV_DROP_FILE = 15;
+export const EV_DROP_COMPLETE = 16;
+// A chooser request answers with one file per chosen path, then done. Done's
+// count is zero on cancel; its status is negative when the platform failed,
+// with the reason in the text.
+export const EV_PICK_FILE = 17;
+export const EV_PICK_DONE = 18;
+
+declare function muDialogOpen(win: number, allowMany: number, filters: string, folder: string): number;
+declare function muDialogResolve(req: number, list: string, status: number): number;
+declare function muDropPush(win: number, kind: number, path: string): number;
+
+/** Ask the desktop for files. Returns a request handle, or a negative code the
+ *  caller reports through its own error path -- a chooser that cannot open is
+ *  the app's business, not a reason to abort. */
+export function dialogOpen(win: number, allowMany: boolean, filters: string, folder: string): number {
+  return muDialogOpen(win, allowMany ? 1 : 0, filters, folder);
+}
+/** Test hook: answer an outstanding request. Only reaches a request when the
+ *  process runs under MULLION_DIALOG_TEST; otherwise the platform answers. */
+export function dialogResolve(req: number, list: string, status: number): number {
+  return muDialogResolve(req, list, status);
+}
+/** Test hook: queue a drop as the compositor would. kind 0 begin, 1 file, 2 complete. */
+export function dropPush(win: number, kind: number, path: string): void {
+  check(muDropPush(win, kind, path), "drop");
+}

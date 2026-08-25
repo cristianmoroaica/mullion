@@ -29,6 +29,8 @@
 #define MU_MAX_WIN    8
 #define MU_MAX_FONT   32
 #define MU_MAX_IMAGE  256
+#define MU_MAX_DIALOG 8
+#define MU_MAX_FILTER 16
 #define MU_TEXT_CACHE 512
 // A slot count alone does not bound the cache: an entry holds a texture sized
 // to its text run, so the same 512 slots hold far more memory in a wide window
@@ -52,7 +54,12 @@ enum {
 enum {
   EV_NONE = 0, EV_QUIT = 1, EV_MOUSE_DOWN = 2, EV_MOUSE_UP = 3, EV_MOUSE_MOVE = 4,
   EV_WHEEL = 5, EV_KEY_DOWN = 6, EV_KEY_UP = 7, EV_TEXT = 8, EV_RESIZE = 9,
-  EV_WINDOW_CLOSE = 10, EV_FOCUS_IN = 11, EV_FOCUS_OUT = 12, EV_MOUSE_LEAVE = 13
+  EV_WINDOW_CLOSE = 10, EV_FOCUS_IN = 11, EV_FOCUS_OUT = 12, EV_MOUSE_LEAVE = 13,
+  // A drop is a begin, one EV_DROP_FILE per path in the order dropped, and a
+  // complete. A chooser request answers with one EV_PICK_FILE per chosen path
+  // and then EV_PICK_DONE, whose count is zero when the user cancelled.
+  EV_DROP_BEGIN = 14, EV_DROP_FILE = 15, EV_DROP_COMPLETE = 16,
+  EV_PICK_FILE = 17, EV_PICK_DONE = 18
 };
 
 typedef struct {
@@ -106,6 +113,8 @@ static int     g_cache_hits, g_cache_misses, g_cache_evictions;
 static size_t  g_text_bytes;
 
 static void text_cache_release(MuText *e);
+static Uint32 g_dialog_event;
+static int    g_dialog_test;
 static void image_drop_win(int win);
 
 // ---------------------------------------------------------------- handles
@@ -137,6 +146,8 @@ int mu_init(void) {
   if (!SDL_Init(SDL_INIT_VIDEO)) return MU_ERR_PLATFORM;
   if (!TTF_Init()) { SDL_Quit(); return MU_ERR_PLATFORM; }
   g_ready = 1;
+  g_dialog_event = SDL_RegisterEvents(1);
+  g_dialog_test  = getenv("MULLION_DIALOG_TEST") != NULL;
   return MU_OK;
 }
 
@@ -648,10 +659,204 @@ int mu_present(int win) {
 typedef void (*mu_event_cb)(int type, int a, int b, int c, int d,
                             const char *text, void *ctx);
 
+// ---------------------------------------------------------------- files
+
+// A chooser request. SDL keeps the filter pointer until the callback runs —
+// under the portal that is whenever the user is done — so the strings live
+// here, in the request, rather than on the caller's stack.
+typedef struct {
+  int                  used;
+  int                  gen;
+  int                  win;
+  int                  nfilters;
+  SDL_DialogFileFilter filters[MU_MAX_FILTER];
+  char                *text;    // backing store for filter names and patterns
+  char                *folder;
+} MuDialog;
+
+static MuDialog   g_dialog[MU_MAX_DIALOG];
+static const char g_test_source[] = "mullion-test";
+
+// A chooser answers on whatever thread the platform likes. The result crosses
+// back as SDL events, which is the one queue the loop already drains, so no
+// second wakeup mechanism is needed. kind 0 carries one path (n is its index),
+// 1 says the request is done (n is the count), 2 says it failed (text is why).
+typedef struct { int kind; int n; char text[]; } MuDialogMsg;
+
+static void dialog_post(int req, int kind, int n, const char *text) {
+  size_t len = text ? strlen(text) : 0;
+  MuDialogMsg *m = SDL_malloc(sizeof(MuDialogMsg) + len + 1);
+  if (!m) return;
+  m->kind = kind;
+  m->n = n;
+  if (len) memcpy(m->text, text, len);
+  m->text[len] = '\0';
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = g_dialog_event;
+  e.user.code = req;
+  e.user.data1 = m;
+  SDL_PushEvent(&e);
+}
+
+static void SDLCALL dialog_cb(void *ud, const char * const *filelist, int filter) {
+  (void)filter;
+  int req = (int)(intptr_t)ud;
+  // NULL is the platform's "could not ask": no portal and no zenity, or a
+  // D-Bus failure. An empty list is a user who changed their mind.
+  if (!filelist) { dialog_post(req, 2, 0, SDL_GetError()); return; }
+  int n = 0;
+  for (; filelist[n]; n++) dialog_post(req, 0, n, filelist[n]);
+  dialog_post(req, 1, n, "");
+}
+
+static MuDialog *dialog_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_DIALOG) return NULL;
+  MuDialog *d = &g_dialog[i];
+  if (!d->used || d->gen != mu_gen(h)) return NULL;
+  return d;
+}
+
+static void dialog_free(MuDialog *d) {
+  SDL_free(d->text);
+  SDL_free(d->folder);
+  d->text = NULL;
+  d->folder = NULL;
+  d->nfilters = 0;
+  d->used = 0;
+}
+
+// Ask the desktop for files. Returns a request handle; the answer arrives as
+// events. `filters` is "Images:png;jpg|Everything:*" — a name, a colon and an
+// SDL pattern per entry, bar-separated. `folder` is where the chooser opens,
+// or empty to let the desktop choose. Under MULLION_DIALOG_TEST nothing is
+// shown and the request waits for mu_dialog_resolve.
+int mu_dialog_open(int win, int allow_many, const uint8_t *filters, size_t flen,
+                   const uint8_t *folder, size_t dlen) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (!g_dialog_event) return MU_ERR_INIT;
+  for (int i = 0; i < MU_MAX_DIALOG; i++) {
+    MuDialog *d = &g_dialog[i];
+    if (d->used) continue;
+    d->text = SDL_malloc(flen + 1);
+    if (!d->text) return MU_ERR_PLATFORM;
+    if (flen) memcpy(d->text, filters, flen);
+    d->text[flen] = '\0';
+    d->nfilters = 0;
+    char *p = d->text;
+    while (*p && d->nfilters < MU_MAX_FILTER) {
+      char *bar = strchr(p, '|');
+      if (bar) *bar = '\0';
+      char *colon = strchr(p, ':');
+      SDL_DialogFileFilter *f = &d->filters[d->nfilters++];
+      if (colon) { *colon = '\0'; f->name = p; f->pattern = colon + 1; }
+      else { f->name = p; f->pattern = p; }
+      if (!bar) break;
+      p = bar + 1;
+    }
+    d->folder = NULL;
+    if (dlen) {
+      d->folder = SDL_malloc(dlen + 1);
+      if (!d->folder) { dialog_free(d); return MU_ERR_PLATFORM; }
+      memcpy(d->folder, folder, dlen);
+      d->folder[dlen] = '\0';
+    }
+    d->win = win;
+    d->used = 1;
+    d->gen++;
+    int h = mu_pack(i, d->gen);
+    if (!g_dialog_test)
+      SDL_ShowOpenFileDialog(dialog_cb, (void *)(intptr_t)h, s->w,
+                             d->nfilters ? d->filters : NULL, d->nfilters,
+                             d->folder, allow_many != 0);
+    return h;
+  }
+  return MU_ERR_FULL;
+}
+
+// Test hook: answer a request the way the platform would, through the same
+// callback and the same queue. `list` is newline-separated paths (empty for a
+// cancel); a non-zero status reports `list` as the failure reason instead.
+int mu_dialog_resolve(int req, const uint8_t *list, size_t len, int status) {
+  MuDialog *d = dialog_of(req);
+  if (!d) return MU_ERR_HANDLE;
+  char *buf = SDL_malloc(len + 1);
+  if (!buf) return MU_ERR_PLATFORM;
+  if (len) memcpy(buf, list, len);
+  buf[len] = '\0';
+  if (status) {
+    SDL_SetError("%s", buf);
+    dialog_cb((void *)(intptr_t)req, NULL, -1);
+    SDL_free(buf);
+    return MU_OK;
+  }
+  int n = 0;
+  if (len) { n = 1; for (size_t i = 0; i < len; i++) if (buf[i] == '\n') n++; }
+  const char **arr = SDL_malloc(sizeof(char *) * (size_t)(n + 1));
+  if (!arr) { SDL_free(buf); return MU_ERR_PLATFORM; }
+  int k = 0;
+  if (len) {
+    arr[k++] = buf;
+    for (char *q = buf; *q; q++) if (*q == '\n') { *q = '\0'; arr[k++] = q + 1; }
+  }
+  arr[k] = NULL;
+  dialog_cb((void *)(intptr_t)req, arr, -1);
+  SDL_free(arr);
+  SDL_free(buf);
+  return MU_OK;
+}
+
+// Test hook: queue a drop the way the compositor would, so the same dispatch
+// path is under test. kind 0 begins a drop, 1 carries one path, 2 ends it.
+int mu_drop_push(int win, int kind, const uint8_t *path, size_t len) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (kind < 0 || kind > 2) return MU_ERR_ARG;
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = kind == 0 ? SDL_EVENT_DROP_BEGIN
+         : kind == 1 ? SDL_EVENT_DROP_FILE : SDL_EVENT_DROP_COMPLETE;
+  e.drop.windowID = s->id;
+  // Marks the data as ours to free: SDL only reclaims strings it created.
+  e.drop.source = g_test_source;
+  if (kind == 1) {
+    char *p = SDL_malloc(len + 1);
+    if (!p) return MU_ERR_PLATFORM;
+    if (len) memcpy(p, path, len);
+    p[len] = '\0';
+    e.drop.data = p;
+  }
+  return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
+}
+
 static int win_handle_from_id(Uint32 id) {
   for (int i = 0; i < MU_MAX_WIN; i++)
     if (g_win[i].used && g_win[i].id == id) return mu_pack(i, g_win[i].gen);
   return 0;
+}
+
+static int dispatch_dialog(SDL_Event *e, mu_event_cb cb, void *ctx) {
+  MuDialogMsg *m = e->user.data1;
+  int req = e->user.code;
+  if (!m) return 0;
+  if (m->kind == 0) {
+    cb(EV_PICK_FILE, req, m->n, 0, 0, m->text, ctx);
+  } else {
+    // The request is over either way. Hand focus back to the window that asked
+    // before the app hears the answer, so a handler that starts typing or opens
+    // another window does so from a focused app.
+    MuDialog *d = dialog_of(req);
+    if (d) {
+      MuWin *w = win_of(d->win);
+      if (w) SDL_RaiseWindow(w->w);
+      dialog_free(d);
+    }
+    cb(EV_PICK_DONE, req, m->kind == 1 ? m->n : 0, m->kind == 2 ? -1 : 0, 0, m->text, ctx);
+  }
+  SDL_free(m);
+  return 1;
 }
 
 static int dispatch(SDL_Event *e, mu_event_cb cb, void *ctx) {
@@ -692,7 +897,23 @@ static int dispatch(SDL_Event *e, mu_event_cb cb, void *ctx) {
       SDL_strlcpy(buf, e->text.text ? e->text.text : "", sizeof(buf));
       cb(EV_TEXT, win_handle_from_id(e->text.windowID), 0, 0, 0, buf, ctx); return 1;
     }
-    default: return 0;
+    case SDL_EVENT_DROP_BEGIN:
+      cb(EV_DROP_BEGIN, win_handle_from_id(e->drop.windowID), 0, 0, 0, "", ctx); return 1;
+    case SDL_EVENT_DROP_FILE: {
+      // The path goes through as SDL hands it over, whatever its length: the
+      // callback borrows it for the call and the runtime copies it out.
+      const char *data = e->drop.data ? e->drop.data : "";
+      cb(EV_DROP_FILE, win_handle_from_id(e->drop.windowID),
+         (int)e->drop.x, (int)e->drop.y, 0, data, ctx);
+      if (e->drop.source == g_test_source) SDL_free((void *)e->drop.data);
+      return 1;
+    }
+    case SDL_EVENT_DROP_COMPLETE:
+      cb(EV_DROP_COMPLETE, win_handle_from_id(e->drop.windowID),
+         (int)e->drop.x, (int)e->drop.y, 0, "", ctx); return 1;
+    default:
+      if (e->type == g_dialog_event) return dispatch_dialog(e, cb, ctx);
+      return 0;
   }
 }
 

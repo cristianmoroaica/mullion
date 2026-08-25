@@ -1,0 +1,172 @@
+// Choosing files, and receiving the ones dropped on a window.
+//
+// The chooser is the desktop's own. SDL asks the XDG portal over D-Bus, so
+// under a Wayland compositor the user sees the chooser the compositor vouches
+// for, and the app learns nothing but the paths that were approved. The call
+// returns at once; the answer arrives as events on the ordinary loop, which is
+// what lets a button handler open a chooser without stalling rendering or
+// input, and what keeps the window painting while the chooser is up.
+
+import { dialogOpen, dialogResolve } from "./native.js";
+
+export class FileFilter {
+  name: string = "";
+  /** Extensions without the dot -- ["png", "jpg"] -- or ["*"] for everything. */
+  extensions: string[] = [];
+}
+
+export function filter(name: string, extensions: string[]): FileFilter {
+  const f = new FileFilter();
+  f.name = name;
+  f.extensions = extensions;
+  return f;
+}
+
+export class ChooseOptions {
+  multiple: boolean = false;
+  filters: FileFilter[] = [];
+  /** Folder (or file) the chooser opens at. Empty leaves it to the desktop,
+   *  which usually remembers where the user last looked. */
+  folder: string = "";
+}
+
+/** paths is what the user approved, in the order chosen. Cancel is an empty
+ *  list with an empty error -- it is not a failure and is reported as none.
+ *  A non-empty error means the desktop could not ask: no portal and no
+ *  fallback chooser, or the request never left the process. */
+export type Chosen = (paths: string[], error: string) => void;
+
+class Pending {
+  req: number = 0;
+  paths: string[] = [];
+  error: string = "";
+  done: Chosen;
+  constructor(done: Chosen) { this.done = done; }
+}
+
+const inflight: Pending[] = [];
+// Requests that failed before reaching the platform. They answer on the next
+// turn of the loop rather than from inside chooseFiles, so a handler sees the
+// same asynchronous shape whether or not the chooser opened.
+const failed: Pending[] = [];
+let frontWin = 0;
+
+/** The window a chooser is modal for and returns focus to: the last one to
+ *  gain focus, which the loop reports here. */
+export function setFrontWindow(win: number): void { frontWin = win; }
+
+export function chooseFiles(opts: ChooseOptions, done: Chosen): void {
+  let spec = "";
+  for (let i = 0; i < opts.filters.length; i++) {
+    const f = opts.filters[i]!;
+    if (i > 0) spec += "|";
+    spec += f.name + ":" + (f.extensions.length === 0 ? "*" : f.extensions.join(";"));
+  }
+  const p = new Pending(done);
+  if (frontWin === 0) {
+    p.error = "no window to attach the chooser to";
+    failed.push(p);
+    return;
+  }
+  const req = dialogOpen(frontWin, opts.multiple, spec, opts.folder);
+  if (req < 0) {
+    p.error = req === -3 ? "too many choosers open at once" : "the file chooser is unavailable";
+    failed.push(p);
+    return;
+  }
+  p.req = req;
+  inflight.push(p);
+}
+
+/** Outstanding requests. Exposed so a test can wait for the chooser to close. */
+export function pending(): number { return inflight.length; }
+
+function take(req: number): Pending | null {
+  for (let i = 0; i < inflight.length; i++) {
+    if (inflight[i]!.req === req) return inflight[i]!;
+  }
+  return null;
+}
+
+/** One chosen path; the loop feeds these in from EV_PICK_FILE. */
+export function pickFile(req: number, index: number, path: string): void {
+  const p = take(req);
+  if (p === null) return;
+  // The platform numbers them; a path arriving out of order would be a bug in
+  // the transport, and the order the user chose is part of the contract.
+  if (index === p.paths.length) p.paths.push(path);
+  else {
+    // ScriptC supports splice's removal forms, but not insertion arguments.
+    // Remove the tail, append this path, then restore the tail in order.
+    const tail = p.paths.splice(index);
+    p.paths.push(path);
+    for (let i = 0; i < tail.length; i++) p.paths.push(tail[i]!);
+  }
+}
+
+/** The request is over: count paths on success, zero on cancel, a negative
+ *  status when the desktop could not ask. Fires the handler. */
+export function pickDone(req: number, count: number, status: number, error: string): void {
+  const p = take(req);
+  if (p === null) return;
+  inflight.splice(inflight.indexOf(p), 1);
+  if (status < 0) {
+    p.done([], error.length > 0 ? error : "the file chooser failed");
+    return;
+  }
+  p.done(count === 0 ? [] : p.paths, "");
+}
+
+/** Test hook behind MULLION_DIALOG_TEST: answer the newest open request.
+ *  `list` is newline-separated paths, empty for a cancel; a non-zero status
+ *  reports `list` as the failure reason. */
+export function resolveForTest(list: string, status: number): void {
+  if (inflight.length === 0) throw new Error("mullion: no file chooser is open");
+  const rc = dialogResolve(inflight[inflight.length - 1]!.req, list, status);
+  if (rc < 0) throw new Error("mullion: file chooser resolve failed (" + String(rc) + ")");
+}
+
+/** Deliver the answers that never left the process. Returns whether any did. */
+export function tick(): boolean {
+  if (failed.length === 0) return false;
+  const batch = failed.splice(0, failed.length);
+  for (let i = 0; i < batch.length; i++) batch[i]!.done([], batch[i]!.error);
+  return true;
+}
+
+
+// ------------------------------------------------------------------ drops
+
+export type Dropped = (paths: string[], x: number, y: number) => void;
+
+const dropHandlers: Dropped[] = [];
+let dropping: string[] = [];
+let dropOpen = false;
+let dropX = 0;
+let dropY = 0;
+
+/** Hear about files dropped on any window. Paths arrive together, in the
+ *  order dropped, with the window position of the drop. */
+export function onDrop(handler: Dropped): void { dropHandlers.push(handler); }
+
+export function dropBegin(): void { dropping = []; dropOpen = true; }
+
+export function dropFile(x: number, y: number, path: string): void {
+  if (!dropOpen) { dropping = []; dropOpen = true; }
+  dropping.push(path);
+  // The complete event carries no position on most backends; the last file's
+  // is the drop point.
+  dropX = x;
+  dropY = y;
+}
+
+/** Fires the handlers once per drop. Returns whether anything was delivered. */
+export function dropComplete(): boolean {
+  if (!dropOpen) return false;
+  const paths = dropping;
+  dropping = [];
+  dropOpen = false;
+  if (paths.length === 0) return false;
+  for (let i = 0; i < dropHandlers.length; i++) dropHandlers[i]!(paths, dropX, dropY);
+  return true;
+}

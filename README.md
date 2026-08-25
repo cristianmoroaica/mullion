@@ -179,6 +179,37 @@ verdict the client can reach is reached deterministically without the network.
 speaking that app's own Effect RPC over the WebSocket. See
 [docs/t3code.md](docs/t3code.md) — including what it costs and why.
 
+## Files
+
+`runtime/files.ts` asks the desktop for files and hears about the ones dropped
+on a window. `chooseFiles(opts, done)` returns at once; the answer reaches
+`done` on the loop as `(paths, error)`. Cancel is an empty list with an empty
+error — it is not a failure and is reported as none. A non-empty error means
+the desktop could not ask at all: no portal and no fallback chooser, or the
+request never left the process. `onDrop(handler)` delivers dropped paths
+together, in the order dropped, with the window position of the drop.
+
+The chooser is SDL's, which on Linux goes through the XDG Desktop Portal over
+D-Bus and falls back to zenity where no portal answers. Under a Wayland
+compositor that is the chooser the compositor vouches for, and the app learns
+nothing but the paths the user approved. Single and multiple selection, named
+extension filters and an initial folder are supported; paths cross the boundary
+whole, whatever their length or script. When a request ends the originating
+window is raised, so focus lands back where the click came from.
+
+The platform answers on its own thread. Results cross back as SDL events — one
+per path, then a done — which the loop already drains, so there is no second
+wakeup mechanism and an open chooser costs the app nothing while it waits.
+Eight requests may be outstanding at once; a ninth is refused through the error
+path rather than queued. `apps/attach` is the attachment-button flow.
+
+Headless tests cannot click a chooser, so `MULLION_DIALOG_TEST=1` keeps it
+silent and the drive script answers in its place: `pick:` with
+newline-separated paths (none to cancel), `pickfail:` with a reason, and
+`drop:` with paths. All three go through the platform callback and the SDL
+queue, so what is under test is the path a real answer takes. `tests/files`
+covers the native boundary; `tests/files.sh` drives `apps/attach`.
+
 ## Toolchain requirement
 
 Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
@@ -232,7 +263,8 @@ wheel and carried offsets, hit testing, hover, press, focus and tab order, text
 input with selection and clipboard, caret movement, wrapped and measured text
 with optional font fallback, PNG and JPEG images with fill/contain/cover, several
 top-level windows from one process, timers and clock-driven animation, HTTP,
-HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture.
+HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
+the desktop file chooser and file drops.
 
-Not yet: TLS, IME preedit, right-to-left text, accessibility, menus and dialogs,
+Not yet: IME preedit, right-to-left text, accessibility, menus, save dialogs,
 packaging beyond the bare binary. Linux and Wayland only.

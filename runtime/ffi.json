@@ -536,6 +536,37 @@
       "symbol": "mu_ws_active",
       "params": [],
       "returns": "i32"
+    },
+    {
+      "name": "muDialogOpen",
+      "symbol": "mu_dialog_open",
+      "params": [
+        "i32",
+        "i32",
+        "string",
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muDialogResolve",
+      "symbol": "mu_dialog_resolve",
+      "params": [
+        "i32",
+        "string",
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muDropPush",
+      "symbol": "mu_drop_push",
+      "params": [
+        "i32",
+        "i32",
+        "string"
+      ],
+      "returns": "i32"
     }
   ],
   "libraries": [

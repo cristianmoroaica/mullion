@@ -20,6 +20,11 @@ echo "capabilities"
 if SDL_VIDEODRIVER=offscreen MULLION_TEST_PNG="${MULLION_TEST_PNG:-/opt/t3code-bin/usr/share/icons/hicolor/128x128/apps/t3code.png}" ./out/caps; then :; else status=1; fi
 
 echo
+echo "files"
+if SDL_VIDEODRIVER=offscreen MULLION_DIALOG_TEST=1 ./out/files; then :; else status=1; fi
+./tests/files.sh || status=1
+
+echo
 ./tests/net.sh || status=1
 
 echo

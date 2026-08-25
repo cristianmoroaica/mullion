@@ -21,12 +21,18 @@ import { closeAll, setScale } from "./fonts.js";
 import { begin, useImageWindow } from "./elements.js";
 import { layout, wrapStats } from "./layout.js";
 import {
+  EV_DROP_BEGIN,
+  EV_DROP_COMPLETE,
+  EV_DROP_FILE,
+  EV_FOCUS_IN,
   EV_FOCUS_OUT,
   EV_KEY_DOWN,
   EV_MOUSE_DOWN,
   EV_MOUSE_LEAVE,
   EV_MOUSE_MOVE,
   EV_MOUSE_UP,
+  EV_PICK_DONE,
+  EV_PICK_FILE,
   EV_QUIT,
   EV_RESIZE,
   EV_TEXT,
@@ -38,7 +44,9 @@ import {
   quit,
   anonKb as nativeAnonKb,
   capture,
+  dropPush,
   present,
+  pumpEvents,
   privateKb as nativePrivateKb,
   pssKb as nativePssKb,
   rssKb as nativeRssKb,
@@ -56,6 +64,16 @@ import { paint } from "./paint.js";
 import { clearAll as clearTimers, nextDelay, tick as timerTick } from "./timers.js";
 import { busy as httpBusy, tick as httpTick } from "./http.js";
 import { busy as wsBusy, closeAll as wsCloseAll, tick as wsTick } from "./ws.js";
+import {
+  dropBegin,
+  dropComplete,
+  dropFile,
+  pickDone,
+  pickFile,
+  resolveForTest,
+  setFrontWindow,
+  tick as filesTick
+} from "./files.js";
 
 export class Config {
   title: string = "mullion";
@@ -110,6 +128,8 @@ export function openWindow(cfg: Config, render: (t: Tree) => number): Win {
   w.height = windowHeight(w.handle);
   textInput(w.handle, true);
   wins.push(w);
+  // A new window comes up focused; a chooser opened from it is modal for it.
+  setFrontWindow(w.handle);
   return w;
 }
 
@@ -191,6 +211,9 @@ export function runLoop(): void {
   // hit testing, focus and handler dispatch that real events do, so a test that
   // clicks a button exercises the path a user's click takes.
   //   MULLION_DRIVE="click:120,80|type:write the docs|click:640,84|shot:/tmp/a.bmp"
+  // Under MULLION_DIALOG_TEST a chooser stays silent until the script answers
+  // it: "pick:" with newline-separated paths (none to cancel), or "pickfail:"
+  // with a reason. "drop:" delivers newline-separated paths as a file drop.
   const driveRaw = process.env["MULLION_DRIVE"];
   const drive: string[] = driveRaw === undefined || driveRaw.length === 0 ? [] : driveRaw.split("|");
   let driveAt = 0;
@@ -212,9 +235,43 @@ export function runLoop(): void {
     for (let i = 0; i < wins.length && active === null; i++) if (wins[i]!.open) active = wins[i]!;
     if (active === null) break;
 
+    const out = new Dispatch();
+    // One handler for real events and for the ones a script queues natively,
+    // so a scripted drop takes exactly the path a compositor's drop takes.
+    const handle = (type: number, a: number, b: number, c: number, dd: number, sTxt: string): void => {
+      if (type === EV_QUIT) { out.quit = true; return; }
+      // Chooser answers name a request, not a window.
+      if (type === EV_PICK_FILE) { pickFile(a, b, sTxt); return; }
+      if (type === EV_PICK_DONE) { pickDone(a, b, c, sTxt); out.redraw = true; return; }
+      const w = winOf(a);
+      // An event for a window we have already closed is not an error: the
+      // compositor may have queued it before the destroy landed.
+      if (w === null) return;
+      const t = w.tree;
+      if (type === EV_WINDOW_CLOSE) { closeWindow(w); return; }
+      if (type === EV_RESIZE) {
+        w.width = b; w.height = c;
+        w.needsRedraw = true;
+        return;
+      }
+      if (type === EV_MOUSE_DOWN) { mouseDown(t, io, out, b, c); }
+      else if (type === EV_MOUSE_UP) { mouseUp(t, io, out, b, c); }
+      else if (type === EV_MOUSE_MOVE) { mouseMove(t, io, out, b, c); }
+      else if (type === EV_WHEEL) { wheel(t, io, out, c); }
+      else if (type === EV_KEY_DOWN) { keyDown(t, io, out, b, c); }
+      else if (type === EV_TEXT) { dispatchTextInput(t, io, out, sTxt); }
+      else if (type === EV_FOCUS_IN) { setFrontWindow(a); }
+      else if (type === EV_DROP_BEGIN) { dropBegin(); }
+      else if (type === EV_DROP_FILE) { dropFile(b, c, sTxt); }
+      else if (type === EV_DROP_COMPLETE) { if (dropComplete()) out.redraw = true; }
+      else if (type === EV_MOUSE_LEAVE || type === EV_FOCUS_OUT) {
+        if (io.hoverKey.length > 0) { io.hoverKey = ""; out.redraw = true; }
+      }
+      if (out.redraw) w.needsRedraw = true;
+    };
+
     // Drain the script before blocking for real input.
     if (driveAt < drive.length) {
-      const out = new Dispatch();
       const action = drive[driveAt]!;
       driveAt++;
       const colon = action.indexOf(":");
@@ -254,7 +311,20 @@ export function runLoop(): void {
           if (timerTick()) active.needsRedraw = true;
           if (httpTick()) active.needsRedraw = true;
           if (wsTick()) active.needsRedraw = true;
+          if (filesTick()) active.needsRedraw = true;
         }
+      } else if (verb === "drop") {
+        const paths = arg.split("\n");
+        dropPush(active.handle, 0, "");
+        for (let i = 0; i < paths.length; i++) dropPush(active.handle, 1, paths[i]!);
+        dropPush(active.handle, 2, "");
+        pumpEvents(handle);
+      } else if (verb === "pick") {
+        resolveForTest(arg, 0);
+        pumpEvents(handle);
+      } else if (verb === "pickfail") {
+        resolveForTest(arg, 1);
+        pumpEvents(handle);
       } else if (verb === "shot") {
         // Re-paint without swapping: after a present the back buffer holds
         // undefined pixels, so a capture taken then reads garbage.
@@ -269,7 +339,6 @@ export function runLoop(): void {
       continue;
     }
 
-    const out = new Dispatch();
     // How long the loop may sleep. With no timers armed this is the 250 ms
     // liveness floor and the process is genuinely idle; with an animation
     // running it is however long remains until the next frame is due.
@@ -281,30 +350,7 @@ export function runLoop(): void {
     // property is untouched.
     if ((httpBusy() || wsBusy()) && timeout > 8) timeout = 8;
 
-    waitEvents(timeout, (type: number, a: number, b: number, c: number, dd: number, sTxt: string) => {
-      if (type === EV_QUIT) { out.quit = true; return; }
-      const w = winOf(a);
-      // An event for a window we have already closed is not an error: the
-      // compositor may have queued it before the destroy landed.
-      if (w === null) return;
-      const t = w.tree;
-      if (type === EV_WINDOW_CLOSE) { closeWindow(w); return; }
-      if (type === EV_RESIZE) {
-        w.width = b; w.height = c;
-        w.needsRedraw = true;
-        return;
-      }
-      if (type === EV_MOUSE_DOWN) { mouseDown(t, io, out, b, c); }
-      else if (type === EV_MOUSE_UP) { mouseUp(t, io, out, b, c); }
-      else if (type === EV_MOUSE_MOVE) { mouseMove(t, io, out, b, c); }
-      else if (type === EV_WHEEL) { wheel(t, io, out, c); }
-      else if (type === EV_KEY_DOWN) { keyDown(t, io, out, b, c); }
-      else if (type === EV_TEXT) { dispatchTextInput(t, io, out, sTxt); }
-      else if (type === EV_MOUSE_LEAVE || type === EV_FOCUS_OUT) {
-        if (io.hoverKey.length > 0) { io.hoverKey = ""; out.redraw = true; }
-      }
-      if (out.redraw) w.needsRedraw = true;
-    });
+    waitEvents(timeout, handle);
 
     // Timers fire on the render thread, between event dispatch and paint, so a
     // callback that mutates state is guaranteed to be reflected in the next
@@ -315,6 +361,7 @@ export function runLoop(): void {
     // completed request always redraws, so a callback need not ask.
     if (httpTick()) invalidateAll();
     if (wsTick()) invalidateAll();
+    if (filesTick()) invalidateAll();
 
     if (out.quit) running = false;
     if (out.redraw) invalidateAll();
