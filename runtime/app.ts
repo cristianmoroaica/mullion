@@ -19,7 +19,7 @@ import {
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
 import { begin, useImageWindow } from "./elements.js";
-import { layout } from "./layout.js";
+import { layout, wrapStats } from "./layout.js";
 import {
   EV_FOCUS_OUT,
   EV_KEY_DOWN,
@@ -55,6 +55,7 @@ import {
 import { paint } from "./paint.js";
 import { clearAll as clearTimers, nextDelay, tick as timerTick } from "./timers.js";
 import { busy as httpBusy, tick as httpTick } from "./http.js";
+import { busy as wsBusy, closeAll as wsCloseAll, tick as wsTick } from "./ws.js";
 
 export class Config {
   title: string = "mullion";
@@ -166,8 +167,9 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   useImageWindow(w.handle);
   next.root = w.render(next);
   carryScroll(w.tree, next);
+  const previous = w.tree;
   w.tree = next;
-  layout(w.tree, w.width, w.height);
+  layout(w.tree, w.width, w.height, previous);
   paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
   if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
   w.needsRedraw = false;
@@ -250,6 +252,7 @@ export function runLoop(): void {
         while (nowMs() < until) {
           if (timerTick()) active.needsRedraw = true;
           if (httpTick()) active.needsRedraw = true;
+          if (wsTick()) active.needsRedraw = true;
         }
       } else if (verb === "shot") {
         // Re-paint without swapping: after a present the back buffer holds
@@ -275,7 +278,7 @@ export function runLoop(): void {
     // cannot wake the sleep. While one is outstanding the loop polls often
     // enough that a response feels immediate; when none is, the idle-cost
     // property is untouched.
-    if (httpBusy() && timeout > 8) timeout = 8;
+    if ((httpBusy() || wsBusy()) && timeout > 8) timeout = 8;
 
     waitEvents(timeout, (type: number, a: number, b: number, c: number, dd: number, sTxt: string) => {
       if (type === EV_QUIT) { out.quit = true; return; }
@@ -310,6 +313,7 @@ export function runLoop(): void {
     // timers do: whatever state they mutate is painted in the next frame. A
     // completed request always redraws, so a callback need not ask.
     if (httpTick()) invalidateAll();
+    if (wsTick()) invalidateAll();
 
     if (out.quit) running = false;
     if (out.redraw) invalidateAll();
@@ -331,8 +335,14 @@ export function runLoop(): void {
                 " frames=" + String(stats.frames) +
                 " last_frame_ms=" + String(stats.lastFrameMs) +
                 " text_cache_hits=" + String(stats.cacheHits) +
-                " text_cache_misses=" + String(stats.cacheMisses));
+                " text_cache_misses=" + String(stats.cacheMisses) +
+                " wrap_calls=" + String(wrapStats(0)) +
+                " wrap_chars=" + String(wrapStats(1)) +
+                " wrap_lines=" + String(wrapStats(2)) +
+                " wrap_measures=" + String(wrapStats(3)));
   }
+  // Joins the worker threads, so nothing is still touching a socket at exit.
+  wsCloseAll();
   clearTimers();
   closeAll();
   for (let i = 0; i < wins.length; i++) if (wins[i]!.open) closeWindow(wins[i]!);

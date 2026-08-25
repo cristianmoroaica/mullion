@@ -17,7 +17,8 @@ node "$SCRIPTC" build tests/unit/main.ts --ffi runtime/ffi.json -o out/unit >/de
 node "$SCRIPTC" build tests/caps/main.ts --ffi runtime/ffi.json -o out/caps >/dev/null
 node "$SCRIPTC" build tests/net/main.ts --ffi runtime/ffi.json -o out/net >/dev/null
 node compiler/dist/cli.js build apps/t3/main.tsx -o out/t3
+node "$SCRIPTC" build tests/net/wsmain.ts --ffi runtime/ffi.json -o out/ws >/dev/null
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 
-ls -la out/tasks out/showcase out/demo out/unit out/caps out/net
+ls -la out/tasks out/showcase out/demo out/unit out/caps out/net out/ws

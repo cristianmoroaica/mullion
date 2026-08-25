@@ -266,3 +266,29 @@ export function httpBegin(method: string, url: string, headers: string,
 export function httpPoll(handle: number): number { return muHttpPoll(handle); }
 export function httpClose(handle: number): number { return muHttpClose(handle); }
 export function httpActive(): number { return muHttpActive(); }
+
+declare function muWsOpen(url: string, headers: string): number;
+declare function muWsState(handle: number): number;
+declare function muWsSend(handle: number, text: string): number;
+declare function muWsDropped(handle: number): number;
+declare function muWsPending(handle: number): number;
+declare function muWsTake(handle: number, path: string): number;
+declare function muWsClose(handle: number): number;
+declare function muWsActive(): number;
+
+/** Open a WebSocket. Returns a handle, or a negative code. `headers` is a raw
+ *  block with each line CRLF-terminated. */
+export function wsOpen(url: string, headers: string): number { return muWsOpen(url, headers); }
+/** 0 connecting, 1 open, 2 closed, negative on failure. */
+export function wsState(handle: number): number { return muWsState(handle); }
+export function wsSend(handle: number, text: string): number { return muWsSend(handle, text); }
+/** Byte length of the next queued message, 0 if none. */
+/** Cumulative count of messages this socket refused for exceeding the size
+ *  ceiling. A reply that never arrives is otherwise indistinguishable from one
+ *  that is merely slow. */
+export function wsDropped(handle: number): number { return muWsDropped(handle); }
+export function wsPending(handle: number): number { return muWsPending(handle); }
+/** Write the next message to `path` and pop it; returns its byte length. */
+export function wsTake(handle: number, path: string): number { return muWsTake(handle, path); }
+export function wsClose(handle: number): number { return muWsClose(handle); }
+export function wsActive(): number { return muWsActive(); }

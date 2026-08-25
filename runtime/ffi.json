@@ -471,6 +471,71 @@
       "symbol": "mu_http_active",
       "params": [],
       "returns": "i32"
+    },
+    {
+      "name": "muWsOpen",
+      "symbol": "mu_ws_open",
+      "params": [
+        "string",
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWsState",
+      "symbol": "mu_ws_state",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWsSend",
+      "symbol": "mu_ws_send",
+      "params": [
+        "i32",
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWsDropped",
+      "symbol": "mu_ws_dropped",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWsPending",
+      "symbol": "mu_ws_pending",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWsTake",
+      "symbol": "mu_ws_take",
+      "params": [
+        "i32",
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWsClose",
+      "symbol": "mu_ws_close",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWsActive",
+      "symbol": "mu_ws_active",
+      "params": [],
+      "returns": "i32"
     }
   ],
   "libraries": [

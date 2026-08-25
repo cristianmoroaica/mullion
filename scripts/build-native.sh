@@ -5,5 +5,6 @@ cd "$(dirname "$0")/.."
 CFLAGS=$(pkg-config --cflags sdl3 sdl3-ttf)
 clang -c native/mullion.c -o native/mullion.o $CFLAGS -O2 -Wall -Wextra
 clang -c native/http.c -o native/http.o $CFLAGS -O2 -Wall -Wextra
-ar rcs native/libmullion.a native/mullion.o native/http.o
+clang -c native/ws.c -o native/ws.o $CFLAGS -O2 -Wall -Wextra
+ar rcs native/libmullion.a native/mullion.o native/http.o native/ws.o
 echo "built native/libmullion.a"
