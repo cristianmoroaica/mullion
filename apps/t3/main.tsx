@@ -8,10 +8,12 @@ import { Config, invalidate, run } from "../../runtime/app.js";
 import { rgb } from "../../runtime/dom.js";
 import { setTimer } from "../../runtime/timers.js";
 import { fit, width as textWidth } from "../../runtime/fonts.js";
+import { pair, savedToken, startTurn } from "./client.js";
 import {
-  Project, Snapshot, Thread,
-  pair, savedToken, snapshot, startTurn,
-} from "./client.js";
+  Shell, ShellItem, ShellProject, ShellThread, ThreadDetail, ThreadItem,
+  droppedReplies, forget, open as openRpc, subscribe,
+} from "./rpc.js";
+import { WS_OPEN, wsErrorText } from "../../runtime/ws.js";
 
 const BASE = process.env["T3_URL"] ?? "http://127.0.0.1:47311";
 
@@ -23,7 +25,11 @@ const DIM = "#8d94a6";
 const ACCENT = "#5b7cfa";
 
 let token = savedToken();
-let snap: Snapshot | null = null;
+let shell: Shell | null = null;
+let detail: ThreadDetail | null = null;
+let detailSub = "";
+let detailDropsAtOpen = 0;
+let liveEvents = 0;
 let status = "";
 let pairingInput = "";
 let projectIndex = 0;
@@ -46,9 +52,9 @@ function oneLine(text: string, maxW: number, size: number): string {
 
 // ---------------------------------------------------------------- data access
 
-function projects(): Project[] { return snap === null ? [] : snap.projects; }
+function projects(): ShellProject[] { return shell === null ? [] : shell.projects; }
 
-function currentProject(): Project | null {
+function currentProject(): ShellProject | null {
   const ps = projects();
   if (projectIndex >= ps.length) return null;
   return ps[projectIndex]!;
@@ -57,19 +63,20 @@ function currentProject(): Project | null {
 /** Threads belonging to the selected project, newest first. The read model
  *  carries every thread for every project in one array, so this filters rather
  *  than indexes. */
-function currentThreads(): Thread[] {
+function currentThreads(): ShellThread[] {
   const p = currentProject();
-  if (p === null || snap === null) return [];
-  const out: Thread[] = [];
-  for (let i = 0; i < snap.threads.length; i++) {
-    const t = snap.threads[i]!;
+  if (p === null || shell === null) return [];
+  const out: ShellThread[] = [];
+  for (let i = 0; i < shell.threads.length; i++) {
+    const t = shell.threads[i]!;
     if (t.projectId === p.id) out.push(t);
   }
-  out.sort((a: Thread, b: Thread) => a.updatedAt < b.updatedAt ? 1 : (a.updatedAt > b.updatedAt ? -1 : 0));
+  out.sort((a: ShellThread, b: ShellThread) =>
+    a.updatedAt < b.updatedAt ? 1 : (a.updatedAt > b.updatedAt ? -1 : 0));
   return out;
 }
 
-function currentThread(): Thread | null {
+function currentThread(): ShellThread | null {
   const ts = currentThreads();
   if (threadIndex >= ts.length) return null;
   return ts[threadIndex]!;
@@ -77,22 +84,52 @@ function currentThread(): Thread | null {
 
 // ------------------------------------------------------------------- loading
 
+/** Connect and subscribe to the shell. The shell is projects and thread
+ *  metadata only -- 122 KB rather than the 123 MB the HTTP snapshot returns --
+ *  and it stays subscribed, so the lists update as work happens elsewhere
+ *  instead of going stale until someone presses refresh. */
 function load(): void {
   if (token.length === 0) { status = "Not paired."; invalidate(); return; }
-  status = "Loading the read model…";
+  status = "Connecting…";
   invalidate();
-  snapshot(BASE, token, (s: Snapshot | null, err: string) => {
-    if (s === null) {
-      // A 401 means the token was revoked or expired; drop it so the pairing
-      // screen comes back rather than retrying forever with a dead credential.
-      if (err === "not paired") token = "";
-      status = err;
-    } else {
-      snap = s;
-      status = "";
-      projectIndex = 0;
-      threadIndex = 0;
-    }
+  openRpc(BASE, token, (st: number) => {
+    if (st < 0) { status = wsErrorText(st); invalidate(); return; }
+    if (st !== WS_OPEN) return;
+    status = "Loading…";
+    invalidate();
+    subscribe("orchestration.subscribeShell", "{}", (json: string) => {
+      const item = JSON.parse(json) as ShellItem;
+      if (item.kind === "snapshot") {
+        const first = shell === null;
+        shell = item.snapshot;
+        if (first) { projectIndex = 0; threadIndex = 0; openThread(); }
+        status = "";
+      } else {
+        // A live event; the shell re-sends a snapshot when it matters, so this
+        // only needs to be counted for the status line.
+        liveEvents++;
+      }
+      invalidate();
+    });
+  });
+}
+
+/** Subscribe to the selected thread. Only one is ever open, so the previous
+ *  subscription is dropped first. */
+function openThread(): void {
+  const th = currentThread();
+  if (detailSub.length > 0) { forget(detailSub); detailSub = ""; }
+  detail = null;
+  detailDropsAtOpen = droppedReplies();
+  if (th === null) { invalidate(); return; }
+  const id = th.id;
+  detailSub = subscribe("orchestration.subscribeThread",
+                        "{\"threadId\":\"" + id + "\"}", (json: string) => {
+    const item = JSON.parse(json) as ThreadItem;
+    if (item.kind !== "snapshot") { liveEvents++; invalidate(); return; }
+    // A late reply for a thread the user has already navigated away from.
+    if (item.snapshot.thread.id !== id) return;
+    detail = item.snapshot.thread;
     invalidate();
   });
 }
@@ -121,11 +158,9 @@ function sendDraft(): void {
     sending = false;
     if (err.length > 0) { status = err; invalidate(); return; }
     draft = "";
-    status = "Dispatched at sequence " + String(seq) + ". Refreshing…";
+    // No re-read: the thread subscription pushes the reply as it is produced.
+    status = "Dispatched at sequence " + String(seq) + ".";
     invalidate();
-    // The agent answers asynchronously and there is no push channel yet, so the
-    // client re-reads once rather than pretending the reply is already here.
-    setTimer(1500, () => { load(); });
   });
 }
 
@@ -139,7 +174,7 @@ function Sidebar(): JSX.Element {
     const on = i === projectIndex;
     const idx = i;
     rows.push(
-      <button key={"p" + p.id} onClick={() => { projectIndex = idx; threadIndex = 0; invalidate(); }}
+      <button key={"p" + p.id} onClick={() => { projectIndex = idx; threadIndex = 0; openThread(); invalidate(); }}
               style={{ height: 34, paddingX: 10, radius: 6, align: "center", clip: true,
                        background: on ? ACCENT : PANEL, color: on ? "#ffffff" : TEXT }}>
         {oneLine(p.title, 150, 15)}
@@ -150,11 +185,6 @@ function Sidebar(): JSX.Element {
     <box style={{ width: 190, padding: 10, gap: 4, background: PANEL }}>
       <text style={{ fontSize: 11, bold: true, color: DIM }}>PROJECTS</text>
       <scroll key="projects" style={{ grow: 1, gap: 4 }}>{rows}</scroll>
-      <button key="refresh" onClick={() => { load(); }}
-              style={{ height: 32, paddingX: 10, radius: 6, align: "center",
-                       borderWidth: 1, borderColor: LINE, color: DIM }}>
-        Refresh
-      </button>
     </box>
   );
 }
@@ -167,10 +197,10 @@ function ThreadList(): JSX.Element {
     const on = i === threadIndex;
     const idx = i;
     rows.push(
-      <button key={"t" + t.id} onClick={() => { threadIndex = idx; invalidate(); }}
+      <button key={"t" + t.id} onClick={() => { threadIndex = idx; openThread(); invalidate(); }}
               style={{ height: 36, paddingX: 10, radius: 6, align: "center", clip: true,
                        background: on ? "#242938" : BG, color: on ? TEXT : DIM }}>
-        {oneLine(t.title, 240, 15)}
+        {(t.hasPendingApprovals || t.hasPendingUserInput ? "• " : "") + oneLine(t.title, 232, 15)}
       </button>,
     );
   }
@@ -207,9 +237,26 @@ function Conversation(): JSX.Element {
       </box>
     );
   }
+  if (detail === null) {
+    return (
+      <box style={{ grow: 1, background: BG }}>
+        <row style={{ height: 44, paddingX: 14, align: "center",
+                      borderWidth: 1, borderColor: LINE }}>
+          <text style={{ grow: 1, bold: true, fontSize: 14, color: TEXT }}>{th.title}</text>
+        </row>
+        <box style={{ grow: 1, align: "center", justify: "center" }}>
+          <text style={{ color: DIM }}>
+            {droppedReplies() > detailDropsAtOpen
+              ? "This thread is too large to load."
+              : "Loading the thread…"}
+          </text>
+        </box>
+      </box>
+    );
+  }
+  const d: ThreadDetail = detail;
   const rows: JSX.Element[] = [];
-  for (let i = 0; i < th.messages.length; i++) rows.push(Bubble(th.messages[i]!));
-  const elided = th.messageCount - th.messages.length;
+  for (let i = 0; i < d.messages.length; i++) rows.push(Bubble(d.messages[i]!));
 
   return (
     <box style={{ grow: 1, background: BG }}>
@@ -220,12 +267,8 @@ function Conversation(): JSX.Element {
           {th.modelSelection.model + " · " + th.runtimeMode}
         </text>
       </row>
-      <scroll key={"msgs" + th.id} style={{ grow: 1, padding: 14, gap: 10 }}>
-        {elided > 0
-          ? [<text key="elided" style={{ fontSize: 11, color: DIM }}>
-               {String(elided) + " earlier messages not loaded"}
-             </text>].concat(rows)
-          : rows}
+      <scroll key={"msgs" + d.id} style={{ grow: 1, padding: 14, gap: 10 }}>
+        {rows}
       </scroll>
       <row style={{ height: 56, paddingX: 12, gap: 10, align: "center",
                     background: PANEL }}>
@@ -265,13 +308,14 @@ function PairScreen(): JSX.Element {
 
 function App(): JSX.Element {
   if (token.length === 0) return PairScreen();
-  if (snap === null) {
+  if (shell === null) {
     return (
       <box style={{ grow: 1, align: "center", justify: "center", background: BG }}>
         <text style={{ color: DIM }}>{status.length > 0 ? status : "Connecting…"}</text>
       </box>
     );
   }
+  const sh: Shell = shell;
   return (
     <box style={{ grow: 1, background: BG }}>
       <row style={{ grow: 1 }}>
@@ -281,7 +325,8 @@ function App(): JSX.Element {
       </row>
       <row style={{ height: 24, paddingX: 12, align: "center", gap: 12, background: PANEL }}>
         <text style={{ fontSize: 11, color: DIM }}>
-          {"sequence " + String(snap.snapshotSequence)}
+          {"live · sequence " + String(sh.snapshotSequence)
+           + (liveEvents > 0 ? " · " + String(liveEvents) + " updates" : "")}
         </text>
         <text style={{ grow: 1, fontSize: 11, color: DIM }}>{status}</text>
       </row>

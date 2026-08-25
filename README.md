@@ -151,6 +151,17 @@ Failures are distinct codes rather than one generic error, so a caller can tell 
 refused connection from a URL that was never valid, and a `404` — a completed
 request the server answered clearly — from a transport failure.
 
+`native/ws.c` is an RFC 6455 WebSocket client on the same plan: a worker thread
+per socket, messages staged through a file, and `wss://` refused with its own
+code rather than downgraded. Frames are masked as the spec requires; a message
+larger than the ceiling is discarded and counted rather than closing the
+connection, so one pathological payload cannot take down the subscriptions the
+rest of an application is reading. `MULLION_WS_MAX_MSG` moves the ceiling.
+
+`apps/t3/` uses both: it is a native front end for t3code, an Electron app,
+speaking that app's own Effect RPC over the WebSocket. See
+[docs/t3code.md](docs/t3code.md) — including what it costs and why.
+
 ## Toolchain requirement
 
 Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
@@ -169,7 +180,7 @@ Point `MULLION_SCRIPTC` at the patched CLI; it defaults to
 ```sh
 npm install
 ./scripts/build.sh        # shim, compiler, apps, tests
-./tests/run.sh            # toolchain guard, 34 unit assertions, 13 e2e tests
+./tests/run.sh            # toolchain guard, 76 unit, 6 caps, 33 net, 13 e2e, 4 showcase
 python3 bench/measure.py   # the table above
 ./out/tasks
 ```

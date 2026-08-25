@@ -89,21 +89,47 @@ Measured through Mullion's own client (`tests/t3/probe.ts`):
 Two conclusions follow. Staging response bodies to a file was not a
 micro-optimisation: 123 MB over a byte-at-a-time FFI would have been ~123
 million calls, and the capability would simply not exist. And a real client
-cannot poll this endpoint — it must take one snapshot and then follow the
-WebSocket, which needs `/api/auth/websocket-ticket` and a WebSocket client
-Mullion does not have yet.
+cannot poll this endpoint at all -- which is what sent this client to the
+WebSocket instead.
 
 `tests/t3/probe.ts` is deliberately not in the test suite: it needs a live
 server and real data, so it is a measurement tool, not an assertion.
 
+## The WebSocket is the read path
+
+`GET /ws` speaks Effect RPC with JSON serialization, and it is what t3code's own
+renderer uses. The client sends a JSON **array** of envelopes:
+
+```json
+[{"_tag":"Request","id":"1","tag":"orchestration.subscribeShell",
+  "payload":{},"headers":[]}]
+```
+
+`headers` must be an array of pairs. An object there is not an error -- the
+server simply closes the connection, which is a long way to look for a typo.
+The server replies with `{"_tag":"Chunk","requestId":...,"values":[...]}`, and
+**every chunk must be acknowledged** with `[{"_tag":"Ack","requestId":...}]` or
+the stream stops after the first one. `{"_tag":"Ping"}` wants a `Pong`; `Exit`
+and `Defect` end a stream.
+
+Two subscriptions replace the snapshot:
+
+| Method | Payload | Cost |
+| --- | --- | --- |
+| `orchestration.subscribeShell` | `{}` | 116 KB: every project, every thread's metadata, then live deltas |
+| `orchestration.subscribeThread` | `{"threadId":...}` | one thread's messages, on demand |
+
+That is a thousandfold reduction on the opening read, and it is why the client
+starts in a second rather than in five.
+
 ## The client
 
-`apps/t3/` is a Mullion-native front end: `client.ts` is the protocol,
-`main.tsx` the interface. It pairs, persists the bearer token under
-`~/.config/mullion-t3/token`, loads the read model, and shows projects, threads
-and messages in three panes. `startTurn` dispatches `thread.turn.start` over
-`/api/orchestration/dispatch`, so the write path is HTTP too -- no WebSocket
-required for either reading or commanding.
+`apps/t3/` is a Mullion-native front end: `rpc.ts` is the wire, `client.ts` the
+pairing and commands, `main.tsx` the interface. It pairs, persists the bearer
+token under `~/.config/mullion-t3/token`, subscribes to the shell, opens a
+thread on demand, and shows projects, threads and messages in three panes.
+`startTurn` dispatches `thread.turn.start` over `/api/orchestration/dispatch`,
+so the write path stays HTTP.
 
 The command shape is verified without running an agent against real data: a
 malformed command is refused at 400 by schema validation, while a well-formed
@@ -112,25 +138,39 @@ between those two responses is the proof.
 
 ## What it costs, honestly
 
-Holding the read model dominates this client:
+The protocol layer is cheap. `tests/t3/probe.ts` subscribes to the shell, opens
+a thread, holds the parsed result and never lets it go, and peaks at **14 MiB**
+-- the whole read model of 8 projects and 118 threads, plus one thread's 153
+messages, for less than the toolkit's own window.
+
+The client is larger, and the reason is worth stating plainly rather than
+blaming the toolkit:
 
 | | |
 | --- | --- |
-| Peak RSS | 751 MiB |
-| Steady Private_Dirty | 419 MiB |
-| Steady PSS | 441 MiB |
+| Idle, paired, nothing loaded | 280 MiB RSS |
+| Shell loaded, no thread open | 297 MiB RSS |
+| One 44 MB thread open | 658 MiB RSS / 445 MiB private |
 
-That is not the toolkit -- the showcase app sits at 22.7 MiB private with two
-windows open. It is the 123 MB snapshot.
+The jump is one thread. The largest real thread on this machine carries 44 MB
+of JSON, and parsing it costs roughly ten times that in live objects. Those
+pages are never returned: glibc's heap only shrinks from the top, so a single
+transient spike sets the resident size for the life of the process. Opening the
+same client on any ordinary thread -- 100 KB, 7 messages -- leaves it at 297
+MiB, and the toolkit's own showcase app sits at 22.7 MiB private with two
+windows open.
 
-Pruning was tried and does not help. Keeping a window of 80 messages per thread
-and keeping none at all leave the process the same size, with an identical peak.
-Resident cost is set by the peak of parsing a 123 MB document, and those pages
-are not returned afterwards; dropping references cannot undo that. The message
-window stays because it bounds layout work on a thread with thousands of
-bubbles, not because it saves memory.
+So the honest summary is that Mullion costs about 20 MiB, the read model costs
+about 15 MiB, and one pathological thread costs 350 MiB. Bounding the third
+means asking the server for a slice of a thread rather than all of it, which
+`orchestration.subscribeThread` does not currently offer.
 
-The only real fix is to never materialise the document: narrower queries over
-the WebSocket RPC at `GET /ws`, which speaks Effect RPC with JSON serialization
-and needs a WebSocket client Mullion does not have. Until then, this client's
-memory is a property of the snapshot endpoint rather than of Mullion.
+Two things that thread found in the toolkit, both since fixed:
+
+- Layout re-wrapped every string on every frame. Carrying the previous frame's
+  wrapped lines cut a 44 MB thread from 439,000 wrap calls to 11,000 and its
+  frame time from 1.15 s to 12 ms.
+- A pane holding a scrolling list would not shrink, because its floor was its
+  whole content height, so a long thread pushed the composer off the bottom of
+  the window. This is the `min-height: 0` footgun, faithfully reproduced; the
+  floor is now the height of the parts that cannot scroll.
