@@ -73,6 +73,16 @@ check "and reaches its end" "$(echo "$out" | sed -n 2p)" "ended"
 check "the picture box stays its background" "$(hue "$dir/app-audio.bmp" 176 136)" "dark"
 
 echo
+echo "media: speed in the app"
+# The speed row sits under the buttons; 2x is its third button. At 2x the two
+# second clip is over inside 1.6 s of pressing play, which at 1x it cannot be.
+out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_MEDIA_TEST=1 MULLION_MEDIA_FILE="$dir/clip.mp4" \
+  MULLION_DRIVE="wait:1500|click:144,346|click:56,297|wait:1600" MULLION_EXIT_AFTER=30 timeout 60 "$repo/out/player" 2>"$dir/app-err")
+check "the app reports the rate it was given" "$(echo "$out" | sed -n 2p)" "rate 2"
+check "and at 2x the clip is over in the time" "$(echo "$out" | sed -n 3p)" "ended"
+check "no runtime errors at speed" "$(cat "$dir/app-err")" ""
+
+echo
 echo "media: a bad file in the app"
 out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_MEDIA_TEST=1 MULLION_MEDIA_FILE="$dir/notmedia.txt" \
   MULLION_DRIVE="wait:1500|click:56,297|wait:300" MULLION_EXIT_AFTER=30 timeout 60 "$repo/out/player" 2>"$dir/app-err")

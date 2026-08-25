@@ -100,6 +100,24 @@ ok("the clock holds while paused", mediaTimeMs(clip) === held, String(held) + " 
 ok("a seek past the end ends", mediaSeek(clip, 9000) === 0 && until(clip, () => mediaState(clip) === MEDIA_ENDED, 3000),
    String(mediaState(clip)));
 
+// --- playback rate, in the clock. From the end, play starts over; a two
+// second clip at 2x is over inside 1.5 s of wall time, which at 1x it cannot be.
+ok("a video reads real time by default", mediaRateX1000(clip) === 1000, String(mediaRateX1000(clip)));
+ok("a refused rate leaves the rate alone", mediaSetRate(clip, 4001) === ERR_ARG && mediaRateX1000(clip) === 1000,
+   String(mediaRateX1000(clip)));
+ok("2x is accepted while ended", mediaSetRate(clip, 2000) === 0 && mediaRateX1000(clip) === 2000, String(mediaRateX1000(clip)));
+const from2x = nowMs();
+mediaPlay(clip);
+ok("at 2x the clip is over inside 1.5 s", until(clip, () => mediaState(clip) === MEDIA_ENDED, 1500),
+   "state " + String(mediaState(clip)) + " at " + String(mediaTimeMs(clip)) + " after " + String(nowMs() - from2x) + " ms");
+ok("the clock still reads the file's own time", near(mediaTimeMs(clip), 1900, 150), String(mediaTimeMs(clip)));
+ok("back to 1x", mediaSetRate(clip, 1000) === 0 && mediaRateX1000(clip) === 1000, String(mediaRateX1000(clip)));
+mediaPlay(clip);
+ok("at 1x the same wall time leaves the clip playing",
+   !until(clip, () => mediaState(clip) === MEDIA_ENDED, 1200) && mediaState(clip) === MEDIA_PLAYING && mediaTimeMs(clip) < 1700,
+   "state " + String(mediaState(clip)) + " at " + String(mediaTimeMs(clip)));
+mediaPause(clip);
+
 // --- other containers
 const webm = mediaOpen(win, at("clip.webm"));
 ok("webm loads", until(webm, () => mediaState(webm) === MEDIA_PAUSED, 5000), mediaError(webm));
@@ -139,6 +157,7 @@ ok("and then fails", until(missing, () => mediaState(missing) === MEDIA_FAILED, 
 ok("with a reason", mediaError(missing).length > 0, mediaError(missing));
 ok("play on a failed player is refused", mediaPlay(missing) === ERR_ARG, "");
 ok("seek on a failed player is refused", mediaSeek(missing, 0) === ERR_ARG, "");
+ok("rate on a failed player is refused", mediaSetRate(missing, 1000) === ERR_ARG, "");
 mediaClose(missing);
 const text = mediaOpen(win, at("notmedia.txt"));
 ok("a file that is not media fails", until(text, () => mediaState(text) === MEDIA_FAILED, 5000), String(mediaState(text)));

@@ -1,5 +1,5 @@
 // A player for one local file: the picture, a progress bar, play/pause, a
-// second either way, and the clock. Audio files play the same way with no
+// second either way, the speed, and the clock. Audio files play the same way with no
 // picture; a file that cannot play says why in the status line. Prints what
 // happens so a driven run can be checked.
 
@@ -25,6 +25,12 @@ function clock(seconds: number): string {
 function toggle(): void {
   if (player.playing()) player.pause();
   else player.play();
+}
+
+const speeds = [1, 1.5, 2];
+function speed(x: number): void {
+  player.setRate(x);
+  console.log("rate " + String(player.rate()));
 }
 
 function status(): string {
@@ -64,6 +70,15 @@ function render(): number {
         </button>
         <text style={{ color: "#c8c8d0" }}>{clock(at) + " / " + clock(duration)}</text>
       </row>
+      <row style={{ gap: 8, align: "center" }}>
+        {speeds.map((x: number) => (
+          <button key={"speed-" + String(x)} onClick={() => speed(x)}
+                  style={{ paddingX: 12, paddingY: 6, radius: 6, color: "#ffffff",
+                           background: player.rate() === x ? "#5b8def" : "#2c2c36" }}>
+            {String(x) + "x"}
+          </button>
+        ))}
+      </row>
       <text style={{ fontSize: 12, color: "#8a8a96" }}>{status()}</text>
     </box>
   );
@@ -72,5 +87,5 @@ function render(): number {
 const cfg = new Config();
 cfg.title = "Player — Mullion";
 cfg.width = 352;
-cfg.height = 360;
+cfg.height = 400;
 run(cfg, render);
