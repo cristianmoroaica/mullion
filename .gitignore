@@ -9,3 +9,4 @@ build/
 /apps/*/out
 /apps/*/.mullion
 /bench/out
+/bench/electron-tasks/package-lock.json

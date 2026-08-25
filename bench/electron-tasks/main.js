@@ -34,5 +34,26 @@ app.whenReady().then(() => {
   if (process.env.BENCH_EXIT_ON_PAINT) {
     win.once("ready-to-show", () => app.quit());
   }
+  // Benchmark hook: paint N frames before the sample is taken. A GPU process
+  // that has drawn twice has not yet paid for its command and staging pools,
+  // so sampling a freshly mapped window flatters whichever side is idler.
+  // Both apps are driven through the same number of frames instead.
+  const frames = Number(process.env.BENCH_EXERCISE_FRAMES || 0);
+  if (frames > 0) {
+    win.webContents.once("did-finish-load", () => {
+      win.webContents.executeJavaScript(`
+        new Promise((done) => {
+          let n = 0;
+          const step = () => {
+            window.scrollTo(0, (n % 2) ? 40 : 0);
+            if (typeof render === "function") render();
+            if (++n >= ${frames}) return done(n);
+            requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        })
+      `).catch(() => {});
+    });
+  }
 });
 app.on("window-all-closed", () => app.quit());

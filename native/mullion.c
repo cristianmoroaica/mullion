@@ -18,6 +18,12 @@
 #define MU_MAX_WIN    8
 #define MU_MAX_FONT   32
 #define MU_TEXT_CACHE 512
+// A slot count alone does not bound the cache: an entry holds a texture sized
+// to its text run, so the same 512 slots hold far more memory in a wide window
+// than a narrow one. Dragging a resize walks hundreds of wrap widths, each
+// producing fresh runs, and the cache would settle at whatever the widest
+// layout cost and never give it back. Bound the bytes too.
+#define MU_TEXT_BUDGET (4u << 20)
 #define MU_IDX_BITS   12
 #define MU_IDX_MASK   ((1 << MU_IDX_BITS) - 1)
 
@@ -62,6 +68,7 @@ typedef struct {
   int          font;
   Uint32       colour;
   int          w, h;
+  size_t       bytes;       // texture footprint, for the cache budget
   Uint32       last_used;   // frame counter, for LRU eviction
   int          used;
 } MuText;
@@ -72,6 +79,9 @@ static MuText  g_text[MU_TEXT_CACHE];
 static int     g_ready;
 static Uint32  g_frame;
 static int     g_cache_hits, g_cache_misses, g_cache_evictions;
+static size_t  g_text_bytes;
+
+static void text_cache_release(MuText *e);
 
 // ---------------------------------------------------------------- handles
 
@@ -229,7 +239,7 @@ int mu_font_close(int font) {
   MuFont *s = font_of(font);
   if (!s) return MU_ERR_HANDLE;
   for (int i = 0; i < MU_TEXT_CACHE; i++)
-    if (g_text[i].used && g_text[i].font == font) { SDL_DestroyTexture(g_text[i].tex); g_text[i].used = 0; }
+    if (g_text[i].used && g_text[i].font == font) { text_cache_release(&g_text[i]); }
   TTF_CloseFont(s->f);
   s->used = 0; s->f = NULL;
   return MU_OK;
@@ -270,17 +280,39 @@ static Uint64 hash_run(const uint8_t *t, size_t len, int font, Uint32 colour) {
 
 static void text_cache_drop_win(int win) {
   for (int i = 0; i < MU_TEXT_CACHE; i++)
-    if (g_text[i].used && g_text[i].win == win) { SDL_DestroyTexture(g_text[i].tex); g_text[i].used = 0; }
+    if (g_text[i].used && g_text[i].win == win) { text_cache_release(&g_text[i]); }
 }
 
-static MuText *text_cache_slot(void) {
+static void text_cache_release(MuText *e) {
+  if (!e->used) return;
+  SDL_DestroyTexture(e->tex);
+  g_text_bytes -= e->bytes;
+  e->used = 0;
+  e->bytes = 0;
+}
+
+static MuText *text_cache_lru(void) {
   MuText *lru = NULL;
-  for (int i = 0; i < MU_TEXT_CACHE; i++) {
-    if (!g_text[i].used) return &g_text[i];
-    if (!lru || g_text[i].last_used < lru->last_used) lru = &g_text[i];
+  for (int i = 0; i < MU_TEXT_CACHE; i++)
+    if (g_text[i].used && (!lru || g_text[i].last_used < lru->last_used)) lru = &g_text[i];
+  return lru;
+}
+
+// Frees slots and bytes until `need` fits under both caps, then returns the
+// slot to use. An entry from the frame being drawn is never evicted to make
+// room for a later one in the same frame: that would thrash without bound.
+static MuText *text_cache_slot(size_t need) {
+  while (g_text_bytes + need > MU_TEXT_BUDGET) {
+    MuText *lru = text_cache_lru();
+    if (!lru || lru->last_used == g_frame) break;
+    text_cache_release(lru);
+    g_cache_evictions++;
   }
-  SDL_DestroyTexture(lru->tex);
-  lru->used = 0;
+  for (int i = 0; i < MU_TEXT_CACHE; i++)
+    if (!g_text[i].used) return &g_text[i];
+  MuText *lru = text_cache_lru();
+  if (!lru) return NULL;
+  text_cache_release(lru);
   g_cache_evictions++;
   return lru;
 }
@@ -306,9 +338,12 @@ static MuText *text_cache_get(MuWin *ws, int win, int font, MuFont *fs,
   SDL_DestroySurface(surf);
   if (!tex) return NULL;
 
-  MuText *e = text_cache_slot();
+  size_t bytes = (size_t)tw * (size_t)th * 4u;
+  MuText *e = text_cache_slot(bytes);
+  if (!e) { SDL_DestroyTexture(tex); return NULL; }
   e->tex = tex; e->hash = h; e->win = win; e->font = font; e->colour = colour;
-  e->w = tw; e->h = th; e->last_used = g_frame; e->used = 1;
+  e->w = tw; e->h = th; e->bytes = bytes; e->last_used = g_frame; e->used = 1;
+  g_text_bytes += bytes;
   return e;
 }
 
@@ -317,6 +352,8 @@ int mu_cache_stats(int which) {
     case 0: return g_cache_hits;
     case 1: return g_cache_misses;
     case 2: return g_cache_evictions;
+    case 3: return (int)(g_text_bytes / 1024);
+    case 4: { int n = 0; for (int i = 0; i < MU_TEXT_CACHE; i++) if (g_text[i].used) n++; return n; }
     default: return MU_ERR_ARG;
   }
 }
@@ -588,7 +625,7 @@ int mu_rss_kb(void) { return mu_mem_kb(MU_MEM_RSS); }
 
 int mu_quit(void) {
   for (int i = 0; i < MU_TEXT_CACHE; i++)
-    if (g_text[i].used) { SDL_DestroyTexture(g_text[i].tex); g_text[i].used = 0; }
+    if (g_text[i].used) { text_cache_release(&g_text[i]); }
   for (int i = 0; i < MU_MAX_FONT; i++)
     if (g_font[i].used) { TTF_CloseFont(g_font[i].f); g_font[i].used = 0; }
   for (int i = 0; i < MU_MAX_WIN; i++)

@@ -14,24 +14,38 @@ toolkit whose whole job is dividing native windows, so the name is the job.
 ## What it costs
 
 The same task application — same features, same window size, same data file —
-built twice. Measured by `bench/measure.py`, median of three warm runs.
+built twice. Measured by `bench/measure.py`, median of three warm runs, with
+**both apps driven through the same 600 painted frames before sampling**.
 
 | | Mullion | Electron | |
 |---|---|---|---|
-| private memory | **20.5 MiB** | 106.9 MiB | 5.2× |
-| proportional set size | **52.8 MiB** | 349.9 MiB | 6.6× |
+| private memory | **36.3 MiB** | 137.1 MiB | 3.8× |
+| proportional set size | **57.7 MiB** | 360.8 MiB | 6.3× |
 | processes | **1** | 7 | |
-| startup to first frame | **114 ms** | 615 ms | 5.4× |
-| idle CPU, window open | **0.00%** | 0.30% | |
+| startup to first frame | **164 ms** | 615 ms | 3.7× |
+| idle CPU, window open | **0.10%** | 0.15% | |
 | shipped on disk | **0.5 MiB** | 332.7 MiB | 613× |
+
+The frame count matters more than it looks. A GPU process that has drawn two
+frames has not yet paid for the driver's command, staging and vertex pools;
+those grow with the drawing workload and settle at a high-water mark that is
+never handed back. Mullion is event-driven and draws *nothing* until something
+happens, so sampling shortly after launch reports 20.5 MiB — a real number, but
+one that describes an app nobody has used yet. Steady state is the honest
+comparison, and it is the one in the table.
 
 Memory is reported as `Private_Dirty` and PSS, never RSS. On a GPU-accelerated
 process roughly 200 MB of RSS is shared, read-only Mesa/NVIDIA pages that every
 accelerated process maps — Electron included. Quoting RSS would credit both sides
 with the same inflated number and prove nothing.
 
-Against a bare SDL window that does nothing (19.4 MiB private), the entire
-toolkit plus the task app costs **1.1 MiB**.
+Two baselines are measured, because "the cost of a window" and "the cost of
+drawing in one" are different numbers. Against a bare SDL window that paints a
+single frame and then sits there (19.4 MiB private), the toolkit plus the app
+costs 16.9 MiB. Against bare SDL doing a *comparable per-frame workload* with no
+toolkit above it — blended rects, clip changes, texture blits (`bench/floor-busy.c`)
+— it costs **6.6 MiB**. The second number is the toolkit's own price; the gap
+between them is what the GPU driver charges anything that draws at all.
 
 ## The pipeline
 
@@ -100,17 +114,21 @@ scriptc's FFI ABI rather than by preference:
 - callbacks are call-scoped, so events are **pulled** by the loop, never pushed.
 
 The loop blocks in `SDL_WaitEventTimeout` when nothing is happening. Over a
-twenty-second idle window that is 0.00% of one core — below what jiffy accounting
-can resolve — against Electron's steady 0.30%. Small in absolute terms, but it is
+twenty-second idle window that is 0.10% of one core against Electron's 0.15% —
+close enough that it is fairer to call idle cost a wash than a win. It is
 measured in `bench/measure.py` rather than asserted, and at a five-second window
-the two sides swapped places between runs, so the short measurement was noise.
+the two sides swapped places between runs, so short measurements here are noise.
 
 A native binary that spun at 60 Hz over a static screen would have given away
 most of the efficiency this project exists to show.
 
 Text runs are rasterised once and cached natively, keyed by (font, colour,
 string). The painter is immediate-mode with no retained scene graph; the cache is
-what makes that cheap, not a diff.
+what makes that cheap, not a diff. It is bounded by **bytes as well as slots** —
+512 entries and 4 MiB. A slot count alone does not bound a texture cache, because
+an entry holds a texture sized to its text run: the same 512 slots hold far more
+in a wide window than a narrow one, and LRU that only evicts to make room never
+gives the difference back.
 
 ## Toolchain requirement
 

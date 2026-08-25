@@ -8,6 +8,14 @@ inflated figure. Private_Dirty is what a process alone costs the system; PSS is
 its fair share of everything it touches. Both are reported, summed across the
 whole process tree, because a browser-based app spreads itself over several
 processes and only the total is meaningful.
+
+Both apps are measured at steady state, not at startup. A GPU process that has
+drawn two frames has not yet paid for the driver's command, staging and vertex
+pools; those grow with the drawing workload and settle at a high-water mark
+that is never returned. Sampling a freshly mapped window therefore flatters
+whichever side draws less eagerly -- and mullion, being event-driven, draws
+nothing at all until something happens. Each app is driven through the same
+number of painted frames before its sample is taken.
 """
 
 import os
@@ -175,16 +183,28 @@ def dir_bytes(path):
 
 if __name__ == "__main__":
     runs = int(os.environ.get("BENCH_RUNS", "3"))
-    settle = float(os.environ.get("BENCH_SETTLE", "6"))
+    settle = float(os.environ.get("BENCH_SETTLE", "10"))
+    # Frames each app is driven through before sampling. 600 is well past the
+    # point where the driver's pools stop growing on this machine.
+    frames = int(os.environ.get("BENCH_FRAMES", "600"))
+    # mullion's scripted input driver: one painted frame per action.
+    mullion_drive = "|".join("wheel:%d" % (3 if i % 2 else -3) for i in range(frames))
+    mullion_env = {"MULLION_DRIVE": mullion_drive}
+    electron_env = {"BENCH_EXERCISE_FRAMES": str(frames)}
     here = os.path.dirname(os.path.abspath(__file__))
     repo = os.path.dirname(here)
 
-    floor = bench("bare SDL window (the unavoidable cost of any GPU window)",
+    floor = bench("bare SDL window, drawn once (cost of merely having a window)",
                   [os.path.join(repo, "out/floor")], 2, 5)
-    mullion = bench("mullion — tasks app", [os.path.join(repo, "out/tasks")], runs, settle)
+    # The honest floor for anything that redraws: same bare SDL, no toolkit, but
+    # a real per-frame workload of blended rects, clip changes and texture blits.
+    busy = bench("bare SDL window, drawing continuously (no toolkit above it)",
+                 [os.path.join(repo, "out/floor-busy")], 2, settle)
+    mullion = bench("mullion — tasks app", [os.path.join(repo, "out/tasks")],
+                    runs, settle, mullion_env)
     electron = bench("electron — same tasks app",
                      ["/usr/lib/electron43/electron", os.path.join(here, "electron-tasks")],
-                     runs, settle)
+                     runs, settle, electron_env)
 
     if mullion and electron:
         print("\n=== verdict")
@@ -194,7 +214,12 @@ if __name__ == "__main__":
                   f"{e / m:5.1f}x  (saves {e - m:7.1f} MiB)")
         if floor:
             over = (mullion["Private_Dirty"] - floor["Private_Dirty"]) / 1024
-            print(f"  mullion costs {over:.1f} MiB above an empty SDL window")
+            print(f"  mullion costs {over:7.1f} MiB above a bare window that never redraws")
+        if busy:
+            over = (mullion["Private_Dirty"] - busy["Private_Dirty"]) / 1024
+            print(f"  mullion costs {over:7.1f} MiB above bare SDL doing comparable drawing")
+            print("           (the second number is the toolkit's own cost; the gap between")
+            print("            them is what the GPU driver charges anything that draws)")
 
     print("\n=== startup (exec to first painted frame, median)")
     m_ms = startup_ms([os.path.join(repo, "out/tasks")], 3,
