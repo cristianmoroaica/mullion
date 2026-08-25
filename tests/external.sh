@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Builds an app from outside the checkout, in a directory with no node_modules.
+# The compiler must carry the type environment its own runtime needs; an app
+# elsewhere should not have to install @types/node to make `process` resolve
+# inside runtime/app.ts.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+repo=$(pwd)
+
+work=$(mktemp -d /tmp/mullion-external.XXXX)
+mkdir -p "$work/app"
+# A relative specifier, as a sibling repository would write it.
+rel=$(realpath --relative-to="$work/app" "$repo")
+sed "s#@@MULLION@@#$rel#g" tests/external/main.tsx > "$work/app/main.tsx"
+
+if (cd "$work" && node "$repo/compiler/dist/cli.js" build app/main.tsx -o out/app >"$work/build.log" 2>&1); then
+  echo "  ok   external app builds without its own @types/node"
+  rm -rf "$work"
+  exit 0
+fi
+
+echo "  FAIL external app did not build"
+sed 's/\x1b\[[0-9;]*m//g' "$work/build.log" | grep -E 'error TS|mullion:' | head -12 | sed 's/^/       /'
+rm -rf "$work"
+exit 1

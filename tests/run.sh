@@ -8,6 +8,10 @@ echo "toolchain"
 ./tests/toolchain.sh || status=1
 
 echo
+echo "external app"
+./tests/external.sh || status=1
+
+echo
 echo "unit"
 if SDL_VIDEODRIVER=offscreen ./out/unit; then :; else status=1; fi
 

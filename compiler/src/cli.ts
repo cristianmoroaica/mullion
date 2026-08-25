@@ -17,7 +17,27 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
 const RUNTIME = path.join(REPO, "runtime");
 
+/** Where the runtime's own ambient types live. The runtime uses `process` and
+ *  `node:fs`, so its type environment is @types/node — but TypeScript looks for
+ *  ambient packages under the *current directory*, which for an app in another
+ *  repository is that repository, not this one. The roots are pinned to the
+ *  toolchain instead, found by walking up from the compiler the way `npm`
+ *  hoisting would place them, so a consumer installs types only for what it
+ *  uses itself. */
+function typeRoot(): string {
+  let dir = HERE;
+  for (;;) {
+    const candidate = path.join(dir, "node_modules", "@types");
+    if (fs.existsSync(path.join(candidate, "node"))) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) fail("@types/node not found next to the compiler; run npm install in the mullion checkout");
+    dir = parent;
+  }
+}
+
 const COMPILER_OPTIONS: ts.CompilerOptions = {
+  typeRoots: [typeRoot()],
+  types: ["node"],
   strict: true,
   target: ts.ScriptTarget.ES2022,
   module: ts.ModuleKind.NodeNext,

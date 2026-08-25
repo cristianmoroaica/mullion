@@ -175,12 +175,20 @@ are no `| 0` workarounds anywhere in this repository.
 Point `MULLION_SCRIPTC` at the patched CLI; it defaults to
 `../scriptc-fork/packages/cli/dist/bootstrap.js`.
 
+The compiler carries the type environment its runtime needs. `runtime/app.ts`
+uses `process` and `runtime/http.ts` imports `node:fs`, and TypeScript would
+look for those types under the *app's* directory — so an app in a sibling
+repository is type-checked against the `@types/node` next to the compiler, not
+against whatever ambient packages happen to be installed where it lives. A
+consumer installs types only for what it uses itself. `tests/external.sh`
+builds such an app from a directory with no `node_modules` at all.
+
 ## Build and test
 
 ```sh
 npm install
 ./scripts/build.sh        # shim, compiler, apps, tests
-./tests/run.sh            # toolchain guard, 76 unit, 6 caps, 33 net, 13 e2e, 4 showcase
+./tests/run.sh            # toolchain/external guards, unit, capability, network and UI tests
 python3 bench/measure.py   # the table above
 ./out/tasks
 ```
