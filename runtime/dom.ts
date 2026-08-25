@@ -12,6 +12,7 @@ export const TAG_BUTTON = 2;
 export const TAG_INPUT = 3;
 export const TAG_SCROLL = 4;
 export const TAG_SPACER = 5;
+export const TAG_IMAGE = 6;
 
 export const DIR_COLUMN = 0;
 export const DIR_ROW = 1;
@@ -28,6 +29,16 @@ export const JUSTIFY_BETWEEN = 3;
 
 /** -1 means "size to content"; any other value is a fixed logical pixel size. */
 export const AUTO = -1;
+
+/** Out of flow: positioned against the nearest positioned ancestor's padding
+ *  box rather than taking a slot in its parent's row or column. */
+export const POS_STATIC = 0;
+export const POS_ABSOLUTE = 1;
+
+/** How an image fills the box it was given. */
+export const FIT_FILL = 0;      // stretch to the box, ignoring aspect ratio
+export const FIT_CONTAIN = 1;   // largest fit inside the box, aspect preserved
+export const FIT_COVER = 2;     // smallest cover of the box, cropped, aspect preserved
 
 export class Color {
   r: number; g: number; b: number; a: number;
@@ -92,6 +103,27 @@ export class Style {
   fontSize: number = 15;
   bold: boolean = false;
   clip: boolean = false;
+
+  // --- out-of-flow placement
+  position: number = POS_STATIC;
+  /** AUTO means "not pinned on this edge". Pinning both edges of an axis sets
+   *  the size from the difference, which is how a full-bleed overlay is
+   *  written without knowing the container's dimensions. */
+  left: number = AUTO;
+  top: number = AUTO;
+  right: number = AUTO;
+  bottom: number = AUTO;
+  /** Paint order within a parent. Ties keep document order, so a stable sort
+   *  is required -- an unstable one would make sibling order flicker. */
+  zIndex: number = 0;
+
+  // --- compositing
+  /** 0..1, multiplied into every colour the subtree paints. This is the one
+   *  knob animation actually needs; a full transform stack is not. */
+  opacity: number = 1;
+
+  // --- images
+  fit: number = FIT_CONTAIN;
 }
 
 export class Node {
@@ -121,6 +153,15 @@ export class Node {
   onClick: number = -1;      // index into Tree.clickHandlers, -1 for none
   onInput: number = -1;      // index into Tree.inputHandlers
   focusable: boolean = false;
+
+  /** Native image handle for TAG_IMAGE, -1 before it has been resolved. */
+  image: number = -1;
+  /** Where the image was drawn after `fit` was applied, so hit testing and
+   *  cropping agree with what is on screen. */
+  imgX: number = 0;
+  imgY: number = 0;
+  imgW: number = 0;
+  imgH: number = 0;
 
   constructor(tag: number, style: Style) {
     this.tag = tag;

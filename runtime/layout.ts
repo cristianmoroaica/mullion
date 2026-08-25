@@ -5,6 +5,8 @@
 
 import {
   ALIGN_CENTER,
+  POS_ABSOLUTE,
+  TAG_IMAGE,
   ALIGN_END,
   ALIGN_STRETCH,
   AUTO,
@@ -16,6 +18,7 @@ import {
   TAG_INPUT,
   TAG_SCROLL,
   TAG_TEXT,
+  Node,
   Tree
 } from "./dom.js";
 import { lineHeight, width } from "./fonts.js";
@@ -78,14 +81,28 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
     return;
   }
 
+  if (n.tag === TAG_IMAGE) {
+    // An image's intrinsic size is its pixel size. A box with no width or
+    // height given therefore takes the picture's own dimensions, and `fit`
+    // only starts mattering once a size is imposed on it.
+    n.contentW = n.imgW;
+    n.contentH = n.imgH;
+    return;
+  }
+
   let mainSum = 0;
   let crossMax = 0;
+  let inFlow = 0;
   const kids = n.children;
   for (let i = 0; i < kids.length; i++) {
     const kid = kids[i]!;
     measure(t, kid, innerAvailW, innerAvailH);
     const kn = t.node(kid);
     const ks = kn.style;
+    // Out-of-flow children are measured -- they still need intrinsic sizes --
+    // but they contribute nothing to their parent's content size.
+    if (ks.position === POS_ABSOLUTE) continue;
+    inFlow++;
     const kw = ks.width === AUTO ? kn.contentW + ks.padLeft + ks.padRight : ks.width;
     const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
     if (s.direction === DIR_ROW) {
@@ -96,7 +113,7 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
       if (kw > crossMax) crossMax = kw;
     }
   }
-  if (kids.length > 1) mainSum += s.gap * (kids.length - 1);
+  if (inFlow > 1) mainSum += s.gap * (inFlow - 1);
 
   if (s.direction === DIR_ROW) { n.contentW = mainSum; n.contentH = crossMax; }
   else { n.contentW = crossMax; n.contentH = mainSum; }
@@ -108,8 +125,14 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
   const s = n.style;
   n.x = x; n.y = y; n.w = w; n.h = h;
 
-  const kids = n.children;
-  if (kids.length === 0) return;
+  const all = n.children;
+  const kids: number[] = [];
+  let hasAbsolute = false;
+  for (let i = 0; i < all.length; i++) {
+    if (t.node(all[i]!).style.position === POS_ABSOLUTE) { hasAbsolute = true; continue; }
+    kids.push(all[i]!);
+  }
+  if (kids.length === 0 && !hasAbsolute) return;
 
   const innerX = x + s.padLeft;
   const innerY = y + s.padTop;
@@ -216,6 +239,7 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
 
   let cursor = row ? innerX : innerY;
   let between = 0;
+  if (kids.length === 0) { placeAbsolute(t, n, innerX, innerY, innerW, innerH); return; }
   if (free > 0) {
     if (s.justify === JUSTIFY_CENTER) cursor += Math.floor(free / 2);
     else if (s.justify === JUSTIFY_END) cursor += free;
@@ -246,12 +270,60 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
     cursor += mainSize + s.gap + between;
   }
 
+  if (hasAbsolute) placeAbsolute(t, n, innerX, innerY, innerW, innerH);
+
   // A scroll container remembers how far its content overflows so the wheel
   // handler can clamp without a second layout pass.
   if (n.tag === TAG_SCROLL) {
     const overflow = (row ? n.contentW : n.contentH) - innerMain;
     if (n.scrollY > overflow) n.scrollY = overflow > 0 ? overflow : 0;
     if (n.scrollY < 0) n.scrollY = 0;
+  }
+}
+
+/** Resolve every absolutely-positioned child of `n` against its padding box.
+ *
+ *  Pinning one edge places the box; pinning both edges of an axis *sizes* it
+ *  from the gap between them, which is how an overlay spans its container
+ *  without being told the container's dimensions. An explicit width or height
+ *  always wins over a second pin, matching the flow layout's rule that a
+ *  declared size is honoured. */
+function placeAbsolute(t: Tree, n: Node, innerX: number, innerY: number,
+                       innerW: number, innerH: number): void {
+  const all = n.children;
+  for (let i = 0; i < all.length; i++) {
+    const kid = all[i]!;
+    const kn = t.node(kid);
+    const ks = kn.style;
+    if (ks.position !== POS_ABSOLUTE) continue;
+
+    let w: number;
+    if (ks.width !== AUTO) w = ks.width;
+    else if (ks.left !== AUTO && ks.right !== AUTO) w = innerW - ks.left - ks.right;
+    else w = kn.contentW + ks.padLeft + ks.padRight;
+    if (w < ks.minWidth) w = ks.minWidth;
+
+    let h: number;
+    if (ks.height !== AUTO) h = ks.height;
+    else if (ks.top !== AUTO && ks.bottom !== AUTO) h = innerH - ks.top - ks.bottom;
+    else h = kn.contentH + ks.padTop + ks.padBottom;
+    if (h < ks.minHeight) h = ks.minHeight;
+
+    let x: number;
+    if (ks.left !== AUTO) x = innerX + ks.left;
+    else if (ks.right !== AUTO) x = innerX + innerW - ks.right - w;
+    else x = innerX;
+
+    let y: number;
+    if (ks.top !== AUTO) y = innerY + ks.top;
+    else if (ks.bottom !== AUTO) y = innerY + innerH - ks.bottom - h;
+    else y = innerY;
+
+    // Re-measure against the width it actually got: text inside an overlay
+    // wraps to the overlay, not to whatever was available when the parent
+    // measured its subtree.
+    measure(t, kid, w - ks.padLeft - ks.padRight, h - ks.padTop - ks.padBottom);
+    arrange(t, kid, x, y, w, h);
   }
 }
 

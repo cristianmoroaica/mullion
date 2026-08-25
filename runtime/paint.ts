@@ -6,13 +6,16 @@ import {
   ALIGN_CENTER,
   ALIGN_END,
   Color,
+  FIT_COVER,
+  FIT_FILL,
   TAG_BUTTON,
+  TAG_IMAGE,
   TAG_INPUT,
   TAG_SCROLL,
   TAG_TEXT,
   Tree
 } from "./dom.js";
-import { input } from "./events.js";
+import { hasSelection, input, selEnd, selStart } from "./events.js";
 import { get, lineHeight, width } from "./fonts.js";
 import {
   clear,
@@ -21,6 +24,7 @@ import {
   drawText,
   fillRect,
   fillRoundRect,
+  imageDraw,
   present,
   strokeRect
 } from "./native.js";
@@ -40,24 +44,62 @@ function intersect(a: ClipRect, b: ClipRect): ClipRect {
   return new ClipRect(x, y, r - x > 0 ? r - x : 0, bt - y > 0 ? bt - y : 0);
 }
 
-function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: ClipRect): void {
+function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: ClipRect,
+                   alpha: number): void {
   const node = t.node(id);
   const s = node.style;
   const x = node.x;
   const y = node.y - offsetY;
+
+  // Opacity multiplies down the subtree rather than compositing to an
+  // offscreen layer. Overlapping children inside a faded box therefore blend
+  // against each other, which a real layer would not do -- the tradeoff buys
+  // fades and cross-dissolves with no render target and no extra memory.
+  const a = alpha * (s.opacity < 0 ? 0 : (s.opacity > 1 ? 1 : s.opacity));
+  if (a <= 0.004) return;
+  const fade = (v: number): number => Math.round(v * a);
 
   // Nothing in this subtree can be visible, so skip it entirely.
   if (y + node.h < clip.y || y > clip.y + clip.h) return;
 
   if (s.background.a > 0) {
     if (s.radius > 0) fillRoundRect(win, x, y, node.w, node.h, s.radius,
-                                      s.background.r, s.background.g, s.background.b, s.background.a);
+                                      s.background.r, s.background.g, s.background.b, fade(s.background.a));
     else fillRect(win, x, y, node.w, node.h,
-                    s.background.r, s.background.g, s.background.b, s.background.a);
+                    s.background.r, s.background.g, s.background.b, fade(s.background.a));
   }
   if (s.borderWidth > 0 && s.borderColor.a > 0) {
     strokeRect(win, x, y, node.w, node.h, s.borderWidth,
-                 s.borderColor.r, s.borderColor.g, s.borderColor.b, s.borderColor.a);
+                 s.borderColor.r, s.borderColor.g, s.borderColor.b, fade(s.borderColor.a));
+  }
+
+  if (node.tag === TAG_IMAGE && node.image >= 0) {
+    const boxX = x + s.padLeft;
+    const boxY = y + s.padTop;
+    const boxW = node.w - s.padLeft - s.padRight;
+    const boxH = node.h - s.padTop - s.padBottom;
+    if (boxW > 0 && boxH > 0) {
+      const iw = node.imgW > 0 ? node.imgW : boxW;
+      const ih = node.imgH > 0 ? node.imgH : boxH;
+      if (s.fit === FIT_FILL) {
+        imageDraw(win, node.image, boxX, boxY, boxW, boxH, 0, 0, 0, 0, fade(255));
+      } else if (s.fit === FIT_COVER) {
+        // Crop in source space so the box is filled exactly and nothing spills
+        // outside it -- cheaper and more predictable than an extra clip.
+        const scale = (boxW / iw) > (boxH / ih) ? (boxW / iw) : (boxH / ih);
+        const sw = Math.round(boxW / scale);
+        const sh = Math.round(boxH / scale);
+        const sx = Math.round((iw - sw) / 2);
+        const sy = Math.round((ih - sh) / 2);
+        imageDraw(win, node.image, boxX, boxY, boxW, boxH, sx, sy, sw, sh, fade(255));
+      } else {
+        const scale = (boxW / iw) < (boxH / ih) ? (boxW / iw) : (boxH / ih);
+        const dw = Math.round(iw * scale);
+        const dh = Math.round(ih * scale);
+        imageDraw(win, node.image, boxX + Math.floor((boxW - dw) / 2),
+                  boxY + Math.floor((boxH - dh) / 2), dw, dh, 0, 0, 0, 0, fade(255));
+      }
+    }
   }
 
   if (node.tag === TAG_TEXT || node.tag === TAG_BUTTON || node.tag === TAG_INPUT) {
@@ -79,14 +121,27 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       } else if (s.align === ALIGN_END) {
         tx += innerW - width(s.fontSize, s.bold, line);
       }
-      drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, s.color.a);
+      drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(s.color.a));
 
-      // Caret for the focused field, parked at the end of the last line. It does
-      // not blink: blinking needs a timer, and a timer would wake the loop for a
-      // screen that is otherwise not changing.
-      if (node.tag === TAG_INPUT && node.key === input.focusKey && i === node.lines.length - 1) {
-        const caretX = tx + width(s.fontSize, s.bold, node.value);
-        fillRect(win, caretX + 1, ty + 1, 2, lh - 2, s.color.r, s.color.g, s.color.b, 220);
+      // Selection highlight, then the caret on top. Both are drawn for the
+      // focused node only, and only on the line the offsets fall in -- which
+      // for a single-line field is always the one line there is.
+      const focusedHere = node.key === input.focusKey && node.key.length > 0;
+      if (focusedHere && i === node.lines.length - 1) {
+        const content = node.value.length > 0 ? node.value : node.text;
+        if (hasSelection(input)) {
+          const a = selStart(input);
+          const b = selEnd(input);
+          const ax = tx + width(s.fontSize, s.bold, content.substring(0, a));
+          const bx = tx + width(s.fontSize, s.bold, content.substring(0, b));
+          fillRect(win, ax, ty, bx - ax, lh, 70, 110, 220, fade(90));
+        }
+        if (node.tag === TAG_INPUT) {
+          // The caret does not blink: blinking needs a timer, and a timer would
+          // wake the loop for a screen that is otherwise not changing.
+          const caretX = tx + width(s.fontSize, s.bold, content.substring(0, input.caret));
+          fillRect(win, caretX + 1, ty + 1, 2, lh - 2, s.color.r, s.color.g, s.color.b, fade(220));
+        }
       }
       ty += lh;
     }
@@ -108,7 +163,25 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
     if (node.tag === TAG_SCROLL) childOffset = offsetY + node.scrollY;
   }
 
-  for (let i = 0; i < kids.length; i++) paintNode(t, win, kids[i]!, childOffset, childClip);
+  // Paint order is z-index, then document order. The sort has to be stable --
+  // an unstable one would let equal-z siblings swap between frames and flicker.
+  let order = kids;
+  let needsSort = false;
+  for (let i = 0; i < kids.length; i++) {
+    if (t.node(kids[i]!).style.zIndex !== 0) { needsSort = true; break; }
+  }
+  if (needsSort) {
+    const idx: number[] = [];
+    for (let i = 0; i < kids.length; i++) idx.push(i);
+    idx.sort((p: number, q: number) => {
+      const d = t.node(kids[p]!).style.zIndex - t.node(kids[q]!).style.zIndex;
+      return d !== 0 ? d : p - q;
+    });
+    const sorted: number[] = [];
+    for (let i = 0; i < idx.length; i++) sorted.push(kids[idx[i]!]!);
+    order = sorted;
+  }
+  for (let i = 0; i < order.length; i++) paintNode(t, win, order[i]!, childOffset, childClip, a);
 
   if (clipping) {
     if (clip.w <= 0 || clip.h <= 0) clipClear(win);
@@ -121,7 +194,7 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
  *  afterwards reads garbage. */
 export function paint(t: Tree, win: number, w: number, h: number, bg: Color, swap: boolean): void {
   clear(win, bg.r, bg.g, bg.b);
-  if (t.root >= 0) paintNode(t, win, t.root, 0, new ClipRect(0, 0, w, h));
+  if (t.root >= 0) paintNode(t, win, t.root, 0, new ClipRect(0, 0, w, h), 1);
   clipClear(win);
   if (swap) present(win);
 }

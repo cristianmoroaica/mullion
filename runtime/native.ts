@@ -47,6 +47,21 @@ declare function muRssKb(): number;
 declare function muMemKb(which: number): number;
 declare function muCapture(win: number, path: string): number;
 
+declare function muImageLoad(win: number, path: string): number;
+declare function muImageDecode(win: number, bytes: Uint8Array): number;
+declare function muImageWidth(img: number): number;
+declare function muImageHeight(img: number): number;
+declare function muImageDraw(win: number, img: number, x: number, y: number, w: number, h: number,
+                             sx: number, sy: number, sw: number, sh: number, alpha: number): number;
+declare function muImageClose(img: number): number;
+declare function muImageCount(): number;
+
+declare function muClipboardSet(text: string): number;
+declare function muClipboardPoll(): number;
+declare function muClipboardByte(i: number): number;
+
+declare function muNowMs(): number;
+
 // Error codes mirrored from native/mullion.c.
 export const ERR_INIT = -1;
 export const ERR_HANDLE = -2;
@@ -162,3 +177,71 @@ export function privateKb(): number { return muMemKb(2); }
 /** Anonymous (heap/stack) share: the runtime's own allocations. */
 export function anonKb(): number { return muMemKb(3); }
 export function capture(win: number, path: string): void { check(muCapture(win, path), "capture"); }
+
+
+// ------------------------------------------------------------------ images
+
+/** Decode a PNG or JPEG off disk and upload it to `win`. Textures belong to a
+ *  renderer, so an image drawn into a second window must be loaded again. */
+export function imageLoad(win: number, path: string): number {
+  return check(muImageLoad(win, path), "image load '" + path + "'");
+}
+export function imageDecode(win: number, bytes: Uint8Array): number {
+  return check(muImageDecode(win, bytes), "image decode");
+}
+export function imageWidth(img: number): number { return check(muImageWidth(img), "image width"); }
+export function imageHeight(img: number): number { return check(muImageHeight(img), "image height"); }
+export function imageDraw(win: number, img: number, x: number, y: number, w: number, h: number,
+                          sx: number, sy: number, sw: number, sh: number, alpha: number): void {
+  check(muImageDraw(win, img, x, y, w, h, sx, sy, sw, sh, alpha), "image draw");
+}
+export function imageClose(img: number): void { check(muImageClose(img), "image close"); }
+export function imageCount(): number { return muImageCount(); }
+
+// --------------------------------------------------------------- clipboard
+
+export function clipboardSet(text: string): void { check(muClipboardSet(text), "clipboard set"); }
+
+/** Two-step by necessity: the FFI returns scalars only, so the text is staged
+ *  natively and copied out a byte at a time. Callers should treat this as a
+ *  syscall, not a property -- read it on paste, not every frame. */
+export function clipboardGet(): string {
+  const n = muClipboardPoll();
+  if (n <= 0) return "";
+  const bytes: number[] = [];
+  for (let i = 0; i < n; i++) bytes.push(muClipboardByte(i));
+  return decodeUtf8(bytes);
+}
+
+/** The clipboard hands back UTF-8; strings here are UTF-16, so multi-byte
+ *  sequences have to be folded rather than copied byte-for-byte. */
+function decodeUtf8(b: number[]): string {
+  let out = "";
+  let i = 0;
+  while (i < b.length) {
+    const c = b[i]!;
+    let cp = 0;
+    let extra = 0;
+    if (c < 0x80) { cp = c; extra = 0; }
+    else if ((c & 0xe0) === 0xc0) { cp = c & 0x1f; extra = 1; }
+    else if ((c & 0xf0) === 0xe0) { cp = c & 0x0f; extra = 2; }
+    else if ((c & 0xf8) === 0xf0) { cp = c & 0x07; extra = 3; }
+    else { i++; continue; }                       // stray continuation byte
+    if (i + extra >= b.length) break;
+    for (let k = 1; k <= extra; k++) cp = (cp << 6) | (b[i + k]! & 0x3f);
+    i += extra + 1;
+    if (cp > 0xffff) {
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    } else {
+      out += String.fromCharCode(cp);
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ timing
+
+/** Monotonic milliseconds since init. A double rather than the int32 `ticks()`
+ *  returns, so animation clocks stay exact past the 24 days that would wrap. */
+export function nowMs(): number { return muNowMs(); }

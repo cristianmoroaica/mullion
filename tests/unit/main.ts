@@ -4,8 +4,12 @@
 // so these assertions cost nothing and never touch a compositor.
 
 import {
-  ALIGN_CENTER, DIR_ROW, JUSTIFY_BETWEEN, Style, TAG_BOX, TAG_SCROLL, TAG_TEXT, Tree, rgb
+  ALIGN_CENTER, ALIGN_START, DIR_ROW, JUSTIFY_BETWEEN, POS_ABSOLUTE, Style,
+  TAG_BOX, TAG_IMAGE, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree, rgb
 } from "../../runtime/dom.js";
+import { Dispatch, Input, KEY_A, KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT,
+         MOD_CTRL, MOD_SHIFT, hasSelection, keyDown, selEnd, selStart,
+         textInput as typeInto } from "../../runtime/events.js";
 import { hitTest } from "../../runtime/events.js";
 import { layout, wrap } from "../../runtime/layout.js";
 import { init, quit } from "../../runtime/native.js";
@@ -305,6 +309,158 @@ function testColor(): void {
   eq("opaque by default", c.a, 255);
 }
 
+
+// ---- an absolutely positioned child leaves the flow entirely
+function testAbsoluteLeavesFlow(): void {
+  const t = new Tree();
+  const rootS = styled();
+  const root = makeBox(t, rootS);
+  t.root = root;
+
+  const aS = styled(); aS.height = 40;
+  const bS = styled(); bS.height = 40;
+  // Pinned to the bottom-right, and sized by its own declared box.
+  const fS = styled();
+  fS.position = POS_ABSOLUTE;
+  fS.right = 10; fS.bottom = 10; fS.width = 50; fS.height = 50;
+
+  const a = makeBox(t, aS);
+  const b = makeBox(t, bS);
+  const float = makeBox(t, fS);
+  t.node(root).children = [a, float, b];
+
+  layout(t, 200, 300);
+  // The floated child contributed nothing: b still sits directly under a.
+  eq("absolute: first child y", t.node(a).y, 0);
+  eq("absolute: sibling ignores it", t.node(b).y, 40);
+  eq("absolute: pinned right", t.node(float).x, 200 - 10 - 50);
+  eq("absolute: pinned bottom", t.node(float).y, 300 - 10 - 50);
+}
+
+// ---- pinning both edges of an axis sizes the box from the gap
+function testAbsoluteBothEdgesSizes(): void {
+  const t = new Tree();
+  const rootS = styled();
+  rootS.padLeft = 12; rootS.padTop = 8; rootS.padRight = 12; rootS.padBottom = 8;
+  const root = makeBox(t, rootS);
+  t.root = root;
+
+  const sS = styled();
+  sS.position = POS_ABSOLUTE;
+  sS.left = 0; sS.top = 0; sS.right = 0; sS.bottom = 0;
+  const scrim = makeBox(t, sS);
+  t.node(root).children = [scrim];
+
+  layout(t, 400, 200);
+  // Against the *padding* box, so a full-bleed overlay respects the container's
+  // own padding rather than spilling over it.
+  eq("absolute: spans width", t.node(scrim).w, 400 - 24);
+  eq("absolute: spans height", t.node(scrim).h, 200 - 16);
+  eq("absolute: starts at padding", t.node(scrim).x, 12);
+}
+
+// ---- an image with no size given takes its own pixel size
+function testImageIntrinsicSize(): void {
+  const t = new Tree();
+  const rootS = styled();
+  // `stretch` is the default and would legitimately widen the image to the
+  // container, which is what a browser does too -- so pin the cross axis to
+  // isolate the intrinsic size.
+  rootS.align = ALIGN_START;
+  const root = makeBox(t, rootS);
+  t.root = root;
+  const iS = styled();
+  const img = t.create(TAG_IMAGE, iS);
+  t.node(img).imgW = 64;
+  t.node(img).imgH = 48;
+  t.node(root).children = [img];
+  layout(t, 500, 500);
+  eq("image: intrinsic width", t.node(img).w, 64);
+  eq("image: intrinsic height", t.node(img).h, 48);
+}
+
+function field(t: Tree, value: string): number {
+  const s = styled();
+  const id = t.create(TAG_INPUT, s);
+  t.node(id).key = "f";
+  t.node(id).value = value;
+  t.node(id).text = value;
+  t.node(id).onInput = 0;
+  return id;
+}
+
+// ---- typing replaces the selection rather than appending
+function testSelectionReplace(): void {
+  const t = new Tree();
+  let current = "hello world";
+  t.inputHandlers.push((v: string) => { current = v; });
+  const id = field(t, current);
+  t.root = id;
+
+  const io = new Input();
+  io.focusKey = "f";
+  io.anchor = 0; io.caret = 5;              // "hello" selected
+  ok("selection is live", hasSelection(io));
+  eq("selection start", selStart(io), 0);
+  eq("selection end", selEnd(io), 5);
+
+  typeInto(t, io, new Dispatch(), "goodbye");
+  ok("typing replaced the selection", current === "goodbye world");
+  eq("caret follows the insertion", io.caret, 7);
+  ok("selection collapsed", !hasSelection(io));
+}
+
+// ---- caret movement, extension, and select-all
+function testCaretMovement(): void {
+  const t = new Tree();
+  let current = "abcdef";
+  t.inputHandlers.push((v: string) => { current = v; });
+  const id = field(t, current);
+  t.root = id;
+
+  const io = new Input();
+  io.focusKey = "f";
+  io.caret = 0; io.anchor = 0;
+  const out = new Dispatch();
+
+  keyDown(t, io, out, KEY_RIGHT, 0);
+  keyDown(t, io, out, KEY_RIGHT, 0);
+  eq("right moves the caret", io.caret, 2);
+  ok("moving without shift collapses", !hasSelection(io));
+
+  keyDown(t, io, out, KEY_RIGHT, MOD_SHIFT);
+  eq("shift+right extends", io.caret, 3);
+  eq("anchor stays put", io.anchor, 2);
+
+  keyDown(t, io, out, KEY_LEFT, 0);
+  eq("left collapses to the selection start", io.caret, 2);
+
+  keyDown(t, io, out, KEY_END, 0);
+  eq("end goes to the end", io.caret, 6);
+  keyDown(t, io, out, KEY_HOME, 0);
+  eq("home goes to the start", io.caret, 0);
+
+  keyDown(t, io, out, KEY_A, MOD_CTRL);
+  eq("ctrl+A selects to the end", io.caret, 6);
+  eq("ctrl+A anchors at the start", io.anchor, 0);
+  ok("current text untouched by navigation", current === "abcdef");
+}
+
+// ---- the caret cannot outlive the text the app owns
+function testCaretClampedToValue(): void {
+  const t = new Tree();
+  let current = "abcdef";
+  t.inputHandlers.push((v: string) => { current = v; });
+  const id = field(t, "ab");            // app shortened the value under us
+  t.root = id;
+  const io = new Input();
+  io.focusKey = "f";
+  io.caret = 99; io.anchor = 99;
+  typeInto(t, io, new Dispatch(), "X");
+  ok("insertion clamped into range", current === "abX");
+  eq("caret clamped", io.caret, 3);
+}
+
 init();
 testGrowExact();
 testPaddingAndGap();
@@ -320,6 +476,12 @@ testScrollOverflow();
 testScrollClamp();
 testTextMeasure();
 testColor();
+testAbsoluteLeavesFlow();
+testAbsoluteBothEdgesSizes();
+testImageIntrinsicSize();
+testSelectionReplace();
+testCaretMovement();
+testCaretClampedToValue();
 quit();
 
 console.log("unit: " + String(passed) + " passed, " + String(failed) + " failed");

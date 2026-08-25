@@ -8,8 +8,11 @@
 import {
   ALIGN_CENTER, ALIGN_END, ALIGN_START, ALIGN_STRETCH,
   DIR_ROW, JUSTIFY_BETWEEN, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_START,
-  Style, TAG_BOX, TAG_BUTTON, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree
+  FIT_CONTAIN, FIT_COVER, FIT_FILL,
+  POS_ABSOLUTE, POS_STATIC,
+  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree
 } from "./dom.js";
+import { imageLoad, imageHeight, imageWidth } from "./native.js";
 
 let current: Tree = new Tree();
 
@@ -70,6 +73,74 @@ export function input(style: Style, key: string, value: string, placeholder: str
   attach(id, key, []);
   t.onInput(id, onInput);
   return id;
+}
+
+// Decoded images are cached by path for the lifetime of the process. An app
+// that shows the same avatar in fifty rows decodes and uploads it once; without
+// this an immediate-mode painter would re-decode it every single frame.
+const imgPaths: string[] = [];
+const imgHandles: number[] = [];
+const imgW: number[] = [];
+const imgH: number[] = [];
+let imgWindow = 0;
+
+/** The window images are uploaded to. Textures belong to a renderer, so a
+ *  second window has to re-upload; the cache is keyed to one window and reset
+ *  when that changes rather than silently handing out foreign textures. */
+export function useImageWindow(win: number): void {
+  if (win === imgWindow) return;
+  imgWindow = win;
+  imgPaths.splice(0, imgPaths.length);
+  imgHandles.splice(0, imgHandles.length);
+  imgW.splice(0, imgW.length);
+  imgH.splice(0, imgH.length);
+}
+
+/** `src` is a filesystem path. A failed decode yields a box that lays out at
+ *  its declared size and paints nothing, so one broken avatar cannot take the
+ *  window down mid-frame. */
+export function image(style: Style, key: string, src: string): number {
+  const t = current;
+  const id = t.create(TAG_IMAGE, style);
+  const n = t.node(id);
+  n.text = src;
+
+  let found = -1;
+  for (let i = 0; i < imgPaths.length; i++) if (imgPaths[i] === src) found = i;
+  if (found < 0 && src.length > 0 && imgWindow > 0) {
+    let handle = -1;
+    let w = 0;
+    let h = 0;
+    try {
+      handle = imageLoad(imgWindow, src);
+      w = imageWidth(handle);
+      h = imageHeight(handle);
+    } catch (e) {
+      handle = -1;
+    }
+    imgPaths.push(src);
+    imgHandles.push(handle);
+    imgW.push(w);
+    imgH.push(h);
+    found = imgPaths.length - 1;
+  }
+  if (found >= 0) {
+    n.image = imgHandles[found]!;
+    n.imgW = imgW[found]!;
+    n.imgH = imgH[found]!;
+  }
+  return attach(id, key, []);
+}
+
+export function positionOf(name: string): number {
+  if (name === "absolute") return POS_ABSOLUTE;
+  return POS_STATIC;
+}
+
+export function fitOf(name: string): number {
+  if (name === "fill") return FIT_FILL;
+  if (name === "cover") return FIT_COVER;
+  return FIT_CONTAIN;
 }
 
 export function spacer(grow: number): number {

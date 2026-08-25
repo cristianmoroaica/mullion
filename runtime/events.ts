@@ -4,8 +4,9 @@
 // rebuilt from scratch on every render — an index would point at a different
 // node one frame later.
 
-import { TAG_SCROLL, Tree } from "./dom.js";
-import { CURSOR_DEFAULT, CURSOR_POINTER, setCursor } from "./native.js";
+import { Node, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
+import { CURSOR_DEFAULT, CURSOR_POINTER, clipboardGet, clipboardSet, setCursor } from "./native.js";
+import { width } from "./fonts.js";
 
 export class Input {
   mouseX: number = 0;
@@ -13,7 +14,22 @@ export class Input {
   hoverKey: string = "";
   focusKey: string = "";
   pressedKey: string = "";
+
+  // --- text selection, in UTF-16 offsets into the focused node's value.
+  /** Where the caret sits. */
+  caret: number = 0;
+  /** Where the selection was started. Equal to `caret` means no selection, so
+   *  the two-field form covers "no selection", "selecting forwards" and
+   *  "selecting backwards" without a separate direction flag. */
+  anchor: number = 0;
+  /** True while a drag is extending the selection. */
+  selecting: boolean = false;
 }
+
+/** Ordered selection bounds. */
+export function selStart(io: Input): number { return io.caret < io.anchor ? io.caret : io.anchor; }
+export function selEnd(io: Input): number { return io.caret > io.anchor ? io.caret : io.anchor; }
+export function hasSelection(io: Input): boolean { return io.caret !== io.anchor; }
 
 /** Live pointer and focus state. Lives here rather than in the loop so the
  *  painter can read focus without importing the loop that drives it. */
@@ -88,6 +104,33 @@ export class Dispatch {
   quit: boolean = false;
 }
 
+/** Nearest character boundary to `x` within a text-bearing node.
+ *
+ *  Walks prefixes and measures each, which is O(n) glyph-shaping per click.
+ *  A binary search over prefix widths would be O(log n) measurements but is
+ *  only correct for monospaced runs -- proportional text is monotonic in
+ *  length, so the linear walk is the version that cannot be subtly wrong. */
+export function caretFromX(node: Node, x: number): number {
+  const s = node.style;
+  const v = node.value.length > 0 ? node.value : node.text;
+  const left = node.x + s.padLeft;
+  if (x <= left) return 0;
+  let best = 0;
+  let bestDist = Math.abs(x - left);
+  for (let i = 1; i <= v.length; i++) {
+    const w = width(s.fontSize, s.bold, v.substring(0, i));
+    const d = Math.abs(x - (left + w));
+    if (d < bestDist) { bestDist = d; best = i; }
+  }
+  return best;
+}
+
+/** True for nodes whose text the user can select: fields and plain labels. */
+function selectable(t: Tree, id: number): boolean {
+  const n = t.node(id);
+  return n.tag === TAG_INPUT || n.tag === TAG_TEXT;
+}
+
 export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
   if (t.root < 0) return;
   const hit = hitTest(t, t.root, x, y, 0);
@@ -98,6 +141,18 @@ export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
     return;
   }
   io.focusKey = t.node(focusTarget).key;
+
+  // Place the caret where the click landed and start a possible drag. Without
+  // this the caret could only ever sit at the end of the value, which is what
+  // made editing feel append-only.
+  if (selectable(t, focusTarget)) {
+    const at = caretFromX(t.node(focusTarget), x);
+    io.caret = at;
+    io.anchor = at;
+    io.selecting = true;
+  } else {
+    io.selecting = false;
+  }
 
   // Press tracking is separate: only click targets can be "held".
   const clickTarget = clickableAncestor(t, hit);
@@ -116,12 +171,22 @@ export function mouseUp(t: Tree, io: Input, out: Dispatch, x: number, y: number)
     if (h >= 0) { t.clickHandlers[h]!(); out.redraw = true; }
   }
   io.pressedKey = "";
+  io.selecting = false;
   out.redraw = true;
 }
 
 export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
   io.mouseX = x; io.mouseY = y;
   if (t.root < 0) return;
+
+  if (io.selecting) {
+    const focused = findByKey(t, io.focusKey);
+    if (focused >= 0 && selectable(t, focused)) {
+      const at = caretFromX(t.node(focused), x);
+      if (at !== io.caret) { io.caret = at; out.redraw = true; }
+      return;
+    }
+  }
   const hit = hitTest(t, t.root, x, y, 0);
   const target = hit >= 0 ? clickableAncestor(t, hit) : -1;
   const key = target >= 0 ? t.node(target).key : "";
@@ -152,6 +217,18 @@ export const KEY_TAB = 9;
 export const KEY_RETURN = 13;
 export const KEY_ESCAPE = 27;
 export const KEY_BACKSPACE = 8;
+export const KEY_DELETE = 0x7f;
+export const KEY_HOME = 0x4000004a;
+export const KEY_END = 0x4000004d;
+export const KEY_RIGHT = 0x4000004f;
+export const KEY_LEFT = 0x40000050;
+export const KEY_A = 0x61;
+export const KEY_C = 0x63;
+export const KEY_V = 0x76;
+export const KEY_X = 0x78;
+
+export const MOD_SHIFT = 0x0003;
+export const MOD_CTRL = 0x00c0;
 
 /** Tab order is document order over focusable nodes. */
 export function focusNext(t: Tree, io: Input, backwards: boolean): void {
@@ -168,9 +245,39 @@ export function focusNext(t: Tree, io: Input, backwards: boolean): void {
   io.focusKey = order[idx]!;
 }
 
+/** Clamp the caret and anchor into a value that may have changed under them --
+ *  the app owns the text, so it can rewrite or truncate it between frames. */
+export function clampCaret(io: Input, len: number): void {
+  if (io.caret > len) io.caret = len;
+  if (io.caret < 0) io.caret = 0;
+  if (io.anchor > len) io.anchor = len;
+  if (io.anchor < 0) io.anchor = 0;
+}
+
+/** Replace the current selection (or insert at the caret) and leave the caret
+ *  after the inserted text, collapsed. This is the single mutation point for
+ *  editing, so typing, paste and delete cannot drift apart. */
+function replaceSelection(t: Tree, io: Input, out: Dispatch, node: Node, insert: string): void {
+  if (node.onInput < 0) return;
+  const v = node.value;
+  clampCaret(io, v.length);
+  const a = selStart(io);
+  const b = selEnd(io);
+  const next = v.substring(0, a) + insert + v.substring(b);
+  io.caret = a + insert.length;
+  io.anchor = io.caret;
+  t.inputHandlers[node.onInput]!(next);
+  out.redraw = true;
+}
+
+function moveCaret(io: Input, to: number, extend: boolean): void {
+  io.caret = to < 0 ? 0 : to;
+  if (!extend) io.anchor = io.caret;
+}
+
 export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: number): void {
   if (key === KEY_TAB) {
-    focusNext(t, io, (mods & 0x0003) !== 0);   // shift held
+    focusNext(t, io, (mods & MOD_SHIFT) !== 0);   // shift held
     out.redraw = true;
     return;
   }
@@ -187,12 +294,64 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
     out.redraw = true;
     return;
   }
-  if (key === KEY_BACKSPACE && node.onInput >= 0) {
-    const v = node.value;
-    if (v.length > 0) {
-      t.inputHandlers[node.onInput]!(v.substring(0, v.length - 1));
-      out.redraw = true;
+
+  const editable = node.onInput >= 0;
+  const shift = (mods & MOD_SHIFT) !== 0;
+  const ctrl = (mods & MOD_CTRL) !== 0;
+  const v = node.value;
+  clampCaret(io, v.length);
+
+  // Selection and clipboard work on any focused node with text, not only
+  // editable ones -- copying out of a read-only label is the common case.
+  if (ctrl && key === KEY_A) {
+    io.anchor = 0; io.caret = v.length;
+    out.redraw = true;
+    return;
+  }
+  if (ctrl && (key === KEY_C || key === KEY_X)) {
+    if (hasSelection(io)) {
+      clipboardSet(v.substring(selStart(io), selEnd(io)));
+      if (key === KEY_X && editable) replaceSelection(t, io, out, node, "");
     }
+    return;
+  }
+  if (ctrl && key === KEY_V && editable) {
+    const pasted = clipboardGet();
+    if (pasted.length > 0) replaceSelection(t, io, out, node, pasted);
+    return;
+  }
+
+  if (key === KEY_LEFT) {
+    moveCaret(io, hasSelection(io) && !shift ? selStart(io) : io.caret - 1, shift);
+    out.redraw = true;
+    return;
+  }
+  if (key === KEY_RIGHT) {
+    const to = hasSelection(io) && !shift ? selEnd(io) : io.caret + 1;
+    moveCaret(io, to > v.length ? v.length : to, shift);
+    out.redraw = true;
+    return;
+  }
+  if (key === KEY_HOME) { moveCaret(io, 0, shift); out.redraw = true; return; }
+  if (key === KEY_END) { moveCaret(io, v.length, shift); out.redraw = true; return; }
+
+  if (!editable) return;
+
+  if (key === KEY_BACKSPACE) {
+    if (hasSelection(io)) { replaceSelection(t, io, out, node, ""); return; }
+    if (io.caret > 0) {
+      io.anchor = io.caret - 1;
+      replaceSelection(t, io, out, node, "");
+    }
+    return;
+  }
+  if (key === KEY_DELETE) {
+    if (hasSelection(io)) { replaceSelection(t, io, out, node, ""); return; }
+    if (io.caret < v.length) {
+      io.anchor = io.caret + 1;
+      replaceSelection(t, io, out, node, "");
+    }
+    return;
   }
 }
 
@@ -201,6 +360,5 @@ export function textInput(t: Tree, io: Input, out: Dispatch, s: string): void {
   if (focused < 0) return;
   const node = t.node(focused);
   if (node.onInput < 0) return;
-  t.inputHandlers[node.onInput]!(node.value + s);
-  out.redraw = true;
+  replaceSelection(t, io, out, node, s);
 }

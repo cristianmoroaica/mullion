@@ -11,9 +11,11 @@ SCRIPTC="${MULLION_SCRIPTC:-../scriptc-fork/packages/cli/dist/bootstrap.js}"
 mkdir -p out
 
 node compiler/dist/cli.js build apps/tasks/main.tsx -o out/tasks
+node compiler/dist/cli.js build apps/showcase/main.tsx -o out/showcase
 node "$SCRIPTC" build apps/demo/main.ts --ffi runtime/ffi.json -o out/demo >/dev/null
 node "$SCRIPTC" build tests/unit/main.ts --ffi runtime/ffi.json -o out/unit >/dev/null
+node "$SCRIPTC" build tests/caps/main.ts --ffi runtime/ffi.json -o out/caps >/dev/null
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 
-ls -la out/tasks out/demo out/unit
+ls -la out/tasks out/showcase out/demo out/unit out/caps

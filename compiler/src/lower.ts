@@ -10,9 +10,20 @@ import ts from "typescript";
 
 const f = ts.factory;
 
+/** Prefix under which runtime helpers are imported, so they cannot shadow or be
+ *  shadowed by anything the app declares. */
+export function alias(name: string): string { return "mu$" + name; }
+
+/** `JSX.Element` or the bare `MullionElement` the dialect declares. */
+function isElementType(name: ts.EntityName): boolean {
+  if (ts.isIdentifier(name)) return name.text === "MullionElement";
+  return ts.isIdentifier(name.left) && name.left.text === "JSX" && name.right.text === "Element";
+}
+
 /** Runtime helpers the generated module may need; only the used ones are imported. */
 const ELEMENT_HELPERS = new Set([
-  "box", "scroll", "text", "button", "input", "spacer", "styleOf", "kids"
+  "box", "scroll", "text", "button", "input", "spacer", "image", "styleOf", "kids",
+  "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle"
 ]);
 const DOM_HELPERS = new Set(["rgb", "rgba", "hexColor"]);
 
@@ -37,6 +48,8 @@ class Diag extends Error {
 
 const ALIGN: Record<string, number> = { start: 0, center: 1, end: 2, stretch: 3 };
 const JUSTIFY: Record<string, number> = { start: 0, center: 1, end: 2, between: 3 };
+const POSITION: Record<string, number> = { static: 0, absolute: 1 };
+const FIT: Record<string, number> = { fill: 0, contain: 1, cover: 2 };
 
 /** StyleProps name -> Style field(s). A prop that expands to several fields is
  *  the whole reason this is a compiler and not a property bag: `padding: 12`
@@ -47,6 +60,8 @@ const STYLE_FIELDS: Record<string, string[]> = {
   grow: ["grow"], gap: ["gap"],
   radius: ["radius"], borderWidth: ["borderWidth"],
   fontSize: ["fontSize"], bold: ["bold"], clip: ["clip"],
+  left: ["left"], top: ["top"], right: ["right"], bottom: ["bottom"],
+  zIndex: ["zIndex"], opacity: ["opacity"],
   padding: ["padTop", "padRight", "padBottom", "padLeft"],
   paddingX: ["padLeft", "padRight"],
   paddingY: ["padTop", "padBottom"],
@@ -80,14 +95,18 @@ export class Lowerer {
     this.checker = checker;
   }
 
+  // Helpers are imported under a reserved prefix. The dialect needs runtime
+  // names like `input` and `text`, which are exactly the names an app is likely
+  // to use for its own imports; aliasing every one of them means generated code
+  // can never collide with the source it was generated from.
   private useElement(name: string): ts.Identifier {
     this.usedElements.add(name);
-    return f.createIdentifier(name);
+    return f.createIdentifier(alias(name));
   }
 
   private useDom(name: string): ts.Identifier {
     this.usedDom.add(name);
-    return f.createIdentifier(name);
+    return f.createIdentifier(alias(name));
   }
 
   private colorExpr(value: ts.Expression): ts.Expression {
@@ -150,6 +169,18 @@ export class Lowerer {
           }
           continue;
         }
+        if (name === "position" || name === "fit") {
+          const table = name === "position" ? POSITION : FIT;
+          if (ts.isStringLiteral(value)) {
+            const v = table[value.text];
+            if (v === undefined) throw new Diag(value, `unknown ${name}: "${value.text}"`);
+            assign(name, num(v));
+          } else {
+            assign(name, f.createCallExpression(
+              this.useElement(name === "position" ? "positionOf" : "fitOf"), undefined, [value]));
+          }
+          continue;
+        }
         if (COLOR_PROPS.has(name)) {
           assign(name, this.colorExpr(value));
           continue;
@@ -163,13 +194,13 @@ export class Lowerer {
     if (stmts.length === 0) {
       return f.createCallExpression(this.useElement("emptyStyle"), undefined, []);
     }
+    this.usedDom.add("Style");
     const arrow = f.createArrowFunction(
       undefined, undefined,
       [f.createParameterDeclaration(undefined, undefined, "s", undefined,
-        f.createTypeReferenceNode("Style", undefined), undefined)],
+        f.createTypeReferenceNode(alias("Style"), undefined), undefined)],
       undefined, f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
       f.createBlock(stmts, true));
-    this.usedDom.add("Style");
     return f.createCallExpression(this.useElement("styleOf"), undefined, [arrow]);
   }
 
@@ -268,6 +299,13 @@ export class Lowerer {
     }
 
     const keyExpr = this.attrValue(a.get("key")) ?? f.createStringLiteral("");
+    // <spacer> has no style of its own, so the style must not be built before
+    // this point: building it would register a helper import that the emitted
+    // code never refers to, and scriptc rejects an unused import.
+    if (tag === "spacer") {
+      return f.createCallExpression(this.useElement("spacer"), undefined,
+        [this.attrValue(a.get("grow")) ?? num(1)]);
+    }
     const style = this.styleExpr(a.get("style"), tag === "row");
 
     if (tag === "box" || tag === "row") {
@@ -295,9 +333,9 @@ export class Lowerer {
          this.attrValue(a.get("placeholder")) ?? f.createStringLiteral(""),
          this.requireString(a.get("onInput"), open, "onInput handler")]);
     }
-    if (tag === "spacer") {
-      return f.createCallExpression(this.useElement("spacer"), undefined,
-        [this.attrValue(a.get("grow")) ?? num(1)]);
+    if (tag === "image") {
+      return f.createCallExpression(this.useElement("image"), undefined,
+        [style, keyExpr, this.requireString(a.get("src"), open, "src")]);
     }
     throw new Diag(open, `<${tag}> is not part of the dialect`);
   }
@@ -311,6 +349,12 @@ export class Lowerer {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) return this.element(node);
     if (ts.isJsxFragment(node)) {
       throw new Diag(node, "fragments are not part of the dialect: wrap children in <box>");
+    }
+    // `JSX.Element` is the natural return type to write on a component, and it
+    // type-checks here — but scriptc has no JSX namespace, so the annotation
+    // has to become what an element actually is: a node id.
+    if (ts.isTypeReferenceNode(node) && isElementType(node.typeName)) {
+      return f.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword);
     }
     return ts.visitEachChild(node, (c) => this.visit(c), this.ctx);
   }

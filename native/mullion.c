@@ -15,8 +15,20 @@
 #include <string.h>
 #include <stdlib.h>
 
+// Only the two formats a desktop UI actually ships. Excluding the rest keeps
+// the decoder out of the binary rather than merely unreferenced.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
+#define STBI_ASSERT(x) ((void)0)
+#include "vendor/stb_image.h"
+
 #define MU_MAX_WIN    8
 #define MU_MAX_FONT   32
+#define MU_MAX_IMAGE  256
 #define MU_TEXT_CACHE 512
 // A slot count alone does not bound the cache: an entry holds a texture sized
 // to its text run, so the same 512 slots hold far more memory in a wide window
@@ -75,6 +87,18 @@ typedef struct {
 
 static MuWin   g_win[MU_MAX_WIN];
 static MuFont  g_font[MU_MAX_FONT];
+// A decoded image, uploaded once and owned by the window it was uploaded to.
+// Textures are per-renderer in SDL, so an image handle is bound to one window.
+typedef struct {
+  SDL_Texture *tex;
+  int          win;
+  int          gen;
+  int          w, h;
+  size_t       bytes;
+  int          used;
+} MuImage;
+
+static MuImage g_image[MU_MAX_IMAGE];
 static MuText  g_text[MU_TEXT_CACHE];
 static int     g_ready;
 static Uint32  g_frame;
@@ -82,6 +106,7 @@ static int     g_cache_hits, g_cache_misses, g_cache_evictions;
 static size_t  g_text_bytes;
 
 static void text_cache_release(MuText *e);
+static void image_drop_win(int win);
 
 // ---------------------------------------------------------------- handles
 
@@ -145,6 +170,7 @@ int mu_window_destroy(int win) {
   MuWin *s = win_of(win);
   if (!s) return MU_ERR_HANDLE;
   text_cache_drop_win(win);
+  image_drop_win(win);
   SDL_DestroyRenderer(s->r);
   SDL_DestroyWindow(s->w);
   s->used = 0; s->w = NULL; s->r = NULL;
@@ -278,6 +304,14 @@ static Uint64 hash_run(const uint8_t *t, size_t len, int font, Uint32 colour) {
   return h;
 }
 
+static void image_drop_win(int win) {
+  for (int i = 0; i < MU_MAX_IMAGE; i++)
+    if (g_image[i].used && g_image[i].win == win) {
+      SDL_DestroyTexture(g_image[i].tex);
+      g_image[i].used = 0; g_image[i].tex = NULL;
+    }
+}
+
 static void text_cache_drop_win(int win) {
   for (int i = 0; i < MU_TEXT_CACHE; i++)
     if (g_text[i].used && g_text[i].win == win) { text_cache_release(&g_text[i]); }
@@ -346,6 +380,141 @@ static MuText *text_cache_get(MuWin *ws, int win, int font, MuFont *fs,
   g_text_bytes += bytes;
   return e;
 }
+
+// ------------------------------------------------------------------ images
+
+static MuImage *image_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_IMAGE) return NULL;
+  MuImage *s = &g_image[i];
+  if (!s->used || s->gen != mu_gen(h)) return NULL;
+  return s;
+}
+
+static int image_adopt(MuWin *ws, int win, unsigned char *px, int w, int h) {
+  SDL_Surface *surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4);
+  if (!surf) { stbi_image_free(px); return MU_ERR_PLATFORM; }
+  SDL_Texture *tex = SDL_CreateTextureFromSurface(ws->r, surf);
+  SDL_DestroySurface(surf);
+  stbi_image_free(px);                     // the texture owns the pixels now
+  if (!tex) return MU_ERR_PLATFORM;
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+  for (int i = 0; i < MU_MAX_IMAGE; i++) {
+    if (g_image[i].used) continue;
+    g_image[i].tex = tex; g_image[i].win = win;
+    g_image[i].w = w; g_image[i].h = h;
+    g_image[i].bytes = (size_t)w * (size_t)h * 4u;
+    g_image[i].gen = (g_image[i].gen + 1) & 0x7ffff;
+    g_image[i].used = 1;
+    return mu_pack(i, g_image[i].gen);
+  }
+  SDL_DestroyTexture(tex);
+  return MU_ERR_FULL;
+}
+
+// Decoded on the script thread and uploaded immediately: an image handle is
+// only ever used for drawing, so there is nothing to gain from keeping the
+// pixels around after the upload.
+int mu_image_load(int win, const uint8_t *path, size_t len) {
+  MuWin *ws = win_of(win);
+  if (!ws) return MU_ERR_HANDLE;
+  char buf[1024];
+  if (len >= sizeof(buf)) return MU_ERR_ARG;
+  SDL_memcpy(buf, path, len); buf[len] = '\0';
+
+  size_t size = 0;
+  void *data = SDL_LoadFile(buf, &size);
+  if (!data) return MU_ERR_ARG;
+  int w = 0, h = 0, comp = 0;
+  unsigned char *px = stbi_load_from_memory((const stbi_uc *)data, (int)size, &w, &h, &comp, 4);
+  SDL_free(data);
+  if (!px) return MU_ERR_ARG;
+  return image_adopt(ws, win, px, w, h);
+}
+
+// The same decoder over bytes already in hand -- an avatar off a socket, an
+// icon out of an archive -- so callers never need a temporary file.
+int mu_image_decode(int win, const uint8_t *bytes, size_t len) {
+  MuWin *ws = win_of(win);
+  if (!ws) return MU_ERR_HANDLE;
+  int w = 0, h = 0, comp = 0;
+  unsigned char *px = stbi_load_from_memory((const stbi_uc *)bytes, (int)len, &w, &h, &comp, 4);
+  if (!px) return MU_ERR_ARG;
+  return image_adopt(ws, win, px, w, h);
+}
+
+int mu_image_width(int img)  { MuImage *s = image_of(img); return s ? s->w : MU_ERR_HANDLE; }
+int mu_image_height(int img) { MuImage *s = image_of(img); return s ? s->h : MU_ERR_HANDLE; }
+
+// Source rect (sx,sy,sw,sh) lets one decoded sheet back many drawn regions;
+// pass sw <= 0 to mean "the whole image".
+int mu_image_draw(int win, int img, int x, int y, int w, int h,
+                  int sx, int sy, int sw, int sh, uint8_t alpha) {
+  MuWin *ws = win_of(win);
+  MuImage *is = image_of(img);
+  if (!ws || !is) return MU_ERR_HANDLE;
+  if (is->win != win) return MU_ERR_ARG;      // textures do not cross renderers
+  SDL_FRect dst = { (float)x, (float)y, (float)w, (float)h };
+  SDL_SetTextureAlphaMod(is->tex, alpha);
+  if (sw > 0 && sh > 0) {
+    SDL_FRect src = { (float)sx, (float)sy, (float)sw, (float)sh };
+    return SDL_RenderTexture(ws->r, is->tex, &src, &dst) ? MU_OK : MU_ERR_PLATFORM;
+  }
+  return SDL_RenderTexture(ws->r, is->tex, NULL, &dst) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_image_close(int img) {
+  MuImage *s = image_of(img);
+  if (!s) return MU_ERR_HANDLE;
+  SDL_DestroyTexture(s->tex);
+  s->used = 0; s->tex = NULL; s->bytes = 0;
+  return MU_OK;
+}
+
+int mu_image_count(void) {
+  int n = 0;
+  for (int i = 0; i < MU_MAX_IMAGE; i++) if (g_image[i].used) n++;
+  return n;
+}
+
+// --------------------------------------------------------------- clipboard
+
+int mu_clipboard_set(const uint8_t *text, size_t len) {
+  if (!g_ready) return MU_ERR_INIT;
+  char *buf = (char *)SDL_malloc(len + 1);
+  if (!buf) return MU_ERR_FULL;
+  SDL_memcpy(buf, text, len); buf[len] = '\0';
+  bool ok = SDL_SetClipboardText(buf);
+  SDL_free(buf);
+  return ok ? MU_OK : MU_ERR_PLATFORM;
+}
+
+// Scalar returns only, so the text comes back through a caller-owned buffer in
+// two steps: ask for the length, then copy. `mu_clipboard_read` returns the
+// number of bytes written, which is what the TS wrapper needs to size a string.
+static char  *g_clip;
+static size_t g_clip_len;
+
+int mu_clipboard_poll(void) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (g_clip) { SDL_free(g_clip); g_clip = NULL; g_clip_len = 0; }
+  if (!SDL_HasClipboardText()) return 0;
+  g_clip = SDL_GetClipboardText();
+  if (!g_clip) return 0;
+  g_clip_len = SDL_strlen(g_clip);
+  return (int)g_clip_len;
+}
+
+int mu_clipboard_byte(int i) {
+  if (!g_clip || i < 0 || (size_t)i >= g_clip_len) return MU_ERR_ARG;
+  return (unsigned char)g_clip[i];
+}
+
+// ------------------------------------------------------------------ timing
+
+// Milliseconds since init, as a double so long-running windows do not wrap and
+// animation clocks stay monotonic past the 24 days an int32 of ms would give.
+double mu_now_ms(void) { return (double)SDL_GetTicksNS() / 1.0e6; }
 
 int mu_cache_stats(int which) {
   switch (which) {
@@ -624,6 +793,9 @@ int mu_mem_kb(int which) {
 int mu_rss_kb(void) { return mu_mem_kb(MU_MEM_RSS); }
 
 int mu_quit(void) {
+  for (int i = 0; i < MU_MAX_IMAGE; i++)
+    if (g_image[i].used) { SDL_DestroyTexture(g_image[i].tex); g_image[i].used = 0; }
+  if (g_clip) { SDL_free(g_clip); g_clip = NULL; g_clip_len = 0; }
   for (int i = 0; i < MU_TEXT_CACHE; i++)
     if (g_text[i].used) { text_cache_release(&g_text[i]); }
   for (int i = 0; i < MU_MAX_FONT; i++)

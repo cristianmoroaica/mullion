@@ -18,7 +18,7 @@ import {
   wheel
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
-import { begin } from "./elements.js";
+import { begin, useImageWindow } from "./elements.js";
 import { layout } from "./layout.js";
 import {
   EV_FOCUS_OUT,
@@ -44,6 +44,7 @@ import {
   rssKb as nativeRssKb,
   textInput,
   ticks,
+  nowMs,
   waitEvents,
   windowCreate,
   windowDestroy,
@@ -52,6 +53,7 @@ import {
   windowWidth
 } from "./native.js";
 import { paint } from "./paint.js";
+import { clearAll as clearTimers, nextDelay, tick as timerTick } from "./timers.js";
 
 export class Config {
   title: string = "mullion";
@@ -74,24 +76,109 @@ export class Stats {
 
 export const stats = new Stats();
 
+/** One open window: its native handle, the tree it last rendered, and the
+ *  function that rebuilds that tree. Windows are independent -- each has its
+ *  own size, background and render function -- but they share one input state,
+ *  because only one window on a desktop holds the keyboard at a time. */
+export class Win {
+  handle: number = 0;
+  title: string = "";
+  background: Color;
+  render: (t: Tree) => number;
+  tree: Tree = new Tree();
+  width: number = 0;
+  height: number = 0;
+  needsRedraw: boolean = true;
+  open: boolean = true;
+  constructor(background: Color, render: (t: Tree) => number) {
+    this.background = background;
+    this.render = render;
+  }
+}
+
+const wins: Win[] = [];
+
+/** Open another window. Its tree is rebuilt by its own render function, so two
+ *  windows never share element identity or scroll state. */
+export function openWindow(cfg: Config, render: (t: Tree) => number): Win {
+  const w = new Win(cfg.background, render);
+  w.handle = windowCreate(cfg.width, cfg.height, cfg.title, cfg.resizable);
+  w.title = cfg.title;
+  w.width = windowWidth(w.handle);
+  w.height = windowHeight(w.handle);
+  textInput(w.handle, true);
+  wins.push(w);
+  return w;
+}
+
+/** Close one window. The loop exits when the last one goes, which is what makes
+ *  a multi-window app terminate on its own without a quit event. */
+export function closeWindow(w: Win): void {
+  if (!w.open) return;
+  w.open = false;
+  windowDestroy(w.handle);
+}
+
+export function windowCount(): number {
+  let n = 0;
+  for (let i = 0; i < wins.length; i++) if (wins[i]!.open) n++;
+  return n;
+}
+
+function winOf(handle: number): Win | null {
+  for (let i = 0; i < wins.length; i++) {
+    const w = wins[i]!;
+    if (w.open && w.handle === handle) return w;
+  }
+  return null;
+}
+
+/** Repaint every window on the next turn. */
+export function invalidateAll(): void {
+  for (let i = 0; i < wins.length; i++) wins[i]!.needsRedraw = true;
+}
+
 /** Live pointer and focus state, re-exported so an app can style hover, pressed
  *  and focused controls — the equivalent of :hover and :focus, resolved in the
  *  app rather than in a stylesheet. */
 export { input };
 
-/** Set by `invalidate()`; the loop repaints on the next turn. */
-let needsRedraw = true;
-export function invalidate(): void { needsRedraw = true; }
+/** Repaint on the next turn. Kept for single-window apps, where "the window"
+ *  is unambiguous; multi-window apps mark the window they changed. */
+export function invalidate(): void { invalidateAll(); }
 
 export function run(cfg: Config, render: (t: Tree) => number): void {
   init();
-  const win = windowCreate(cfg.width, cfg.height, cfg.title, cfg.resizable);
-  setScale(windowScale(win));
-  textInput(win, true);
+  const first = openWindow(cfg, render);
+  setScale(windowScale(first.handle));
+  runLoop();
+}
 
-  // Test hooks. A UI toolkit that can only be checked by a human looking at it
-  // is a toolkit with no regression tests, so the loop can be told to paint a
-  // fixed number of frames, save the framebuffer, and exit.
+/** Draw one window if it has asked to be redrawn. Returns whether it painted. */
+function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boolean): boolean {
+  if (!w.open || !w.needsRedraw) return false;
+  const started = ticks();
+  const next = new Tree();
+  // Elements are built against an implicit tree so generated TSX never has
+  // to thread it through every component signature.
+  begin(next);
+  useImageWindow(w.handle);
+  next.root = w.render(next);
+  carryScroll(w.tree, next);
+  w.tree = next;
+  layout(w.tree, w.width, w.height);
+  paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
+  if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
+  w.needsRedraw = false;
+  stats.frames++;
+  stats.lastFrameMs = ticks() - started;
+  stats.cacheHits = cacheHits();
+  stats.cacheMisses = cacheMisses();
+  return true;
+}
+
+/** The main loop, shared by single- and multi-window apps. */
+export function runLoop(): void {
   const capturePath = process.env["MULLION_CAPTURE"];
   const exitAfterRaw = process.env["MULLION_EXIT_AFTER"];
   const exitAfter = exitAfterRaw === undefined ? 0 : parseInt(exitAfterRaw, 10);
@@ -105,35 +192,21 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
   let driveAt = 0;
 
   const io = input;
-  let tree = new Tree();
-  let width = windowWidth(win);
-  let height = windowHeight(win);
   let running = true;
-  needsRedraw = true;
 
   while (running) {
-    if (needsRedraw) {
-      const started = ticks();
-      const next = new Tree();
-      // Elements are built against an implicit tree so generated TSX never has
-      // to thread it through every component signature.
-      begin(next);
-      next.root = render(next);
-      carryScroll(tree, next);
-      tree = next;
-      layout(tree, width, height);
-      const capturingNow = exitAfter > 0 && stats.frames + 1 >= exitAfter &&
-                           capturePath !== undefined && capturePath.length > 0;
-      paint(tree, win, width, height, cfg.background, !capturingNow);
-      if (capturingNow) { capture(win, capturePath!); present(win); }
-      needsRedraw = false;
-      stats.frames++;
-      stats.lastFrameMs = ticks() - started;
-      stats.cacheHits = cacheHits();
-      stats.cacheMisses = cacheMisses();
+    const capturingNow = exitAfter > 0 && stats.frames + 1 >= exitAfter &&
+                         capturePath !== undefined && capturePath.length > 0;
+    for (let i = 0; i < wins.length; i++) drawIfNeeded(wins[i]!, capturePath, capturingNow);
 
-      if (exitAfter > 0 && stats.frames >= exitAfter) { running = false; break; }
-    }
+    if (exitAfter > 0 && stats.frames >= exitAfter) break;
+    if (windowCount() === 0) break;
+
+    // The first open window is the one a scripted test drives and the one that
+    // keyboard input lands in when nothing else has focus.
+    let active: Win | null = null;
+    for (let i = 0; i < wins.length && active === null; i++) if (wins[i]!.open) active = wins[i]!;
+    if (active === null) break;
 
     // Drain the script before blocking for real input.
     if (driveAt < drive.length) {
@@ -143,65 +216,91 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
       const colon = action.indexOf(":");
       const verb = colon < 0 ? action : action.substring(0, colon);
       const arg = colon < 0 ? "" : action.substring(colon + 1);
+      const t = active.tree;
       if (verb === "click") {
         const comma = arg.indexOf(",");
         const x = parseInt(arg.substring(0, comma), 10);
         const y = parseInt(arg.substring(comma + 1), 10);
-        mouseMove(tree, io, out, x, y);
-        mouseDown(tree, io, out, x, y);
-        mouseUp(tree, io, out, x, y);
+        mouseMove(t, io, out, x, y);
+        mouseDown(t, io, out, x, y);
+        mouseUp(t, io, out, x, y);
       } else if (verb === "type") {
-        dispatchTextInput(tree, io, out, arg);
+        dispatchTextInput(t, io, out, arg);
       } else if (verb === "key") {
-        keyDown(tree, io, out, parseInt(arg, 10), 0);
+        keyDown(t, io, out, parseInt(arg, 10), 0);
+      } else if (verb === "keymod") {
+        const comma = arg.indexOf(",");
+        keyDown(t, io, out, parseInt(arg.substring(0, comma), 10),
+                parseInt(arg.substring(comma + 1), 10));
+      } else if (verb === "drag") {
+        // x1,y1,x2,y2 — press, move, release: a selection drag.
+        const p = arg.split(",");
+        mouseDown(t, io, out, parseInt(p[0]!, 10), parseInt(p[1]!, 10));
+        mouseMove(t, io, out, parseInt(p[2]!, 10), parseInt(p[3]!, 10));
+        mouseUp(t, io, out, parseInt(p[2]!, 10), parseInt(p[3]!, 10));
       } else if (verb === "wheel") {
-        wheel(tree, io, out, parseInt(arg, 10));
+        wheel(t, io, out, parseInt(arg, 10));
+      } else if (verb === "wait") {
+        // Let armed timers come due, so animation can be tested deterministically.
+        const until = nowMs() + parseFloat(arg);
+        while (nowMs() < until) { if (timerTick()) active.needsRedraw = true; }
       } else if (verb === "shot") {
         // Re-paint without swapping: after a present the back buffer holds
         // undefined pixels, so a capture taken then reads garbage.
-        paint(tree, win, width, height, cfg.background, false);
-        capture(win, arg);
-        present(win);
+        paint(t, active.handle, active.width, active.height, active.background, false);
+        capture(active.handle, arg);
+        present(active.handle);
       } else {
         throw new Error("mullion: unknown drive action '" + verb + "'");
       }
       if (out.quit) running = false;
-      needsRedraw = true;
+      active.needsRedraw = true;
       continue;
     }
 
     const out = new Dispatch();
-    // 250 ms is a liveness floor, not a frame budget: it only bounds how long
-    // the loop can sit blocked when nothing at all arrives.
-    waitEvents(250, (type: number, a: number, b: number, c: number, dd: number, s: string) => {
-      if (type === EV_QUIT || type === EV_WINDOW_CLOSE) { out.quit = true; return; }
+    // How long the loop may sleep. With no timers armed this is the 250 ms
+    // liveness floor and the process is genuinely idle; with an animation
+    // running it is however long remains until the next frame is due.
+    const armed = nextDelay();
+    const timeout = armed < 0 ? 250 : (armed > 250 ? 250 : armed);
+
+    waitEvents(timeout, (type: number, a: number, b: number, c: number, dd: number, sTxt: string) => {
+      if (type === EV_QUIT) { out.quit = true; return; }
+      const w = winOf(a);
+      // An event for a window we have already closed is not an error: the
+      // compositor may have queued it before the destroy landed.
+      if (w === null) return;
+      const t = w.tree;
+      if (type === EV_WINDOW_CLOSE) { closeWindow(w); return; }
       if (type === EV_RESIZE) {
-        width = b; height = c;
-        out.redraw = true;
+        w.width = b; w.height = c;
+        w.needsRedraw = true;
         return;
       }
-      if (type === EV_MOUSE_DOWN) { mouseDown(tree, io, out, b, c); return; }
-      if (type === EV_MOUSE_UP) { mouseUp(tree, io, out, b, c); return; }
-      if (type === EV_MOUSE_MOVE) { mouseMove(tree, io, out, b, c); return; }
-      if (type === EV_WHEEL) { wheel(tree, io, out, c); return; }
-      if (type === EV_KEY_DOWN) { keyDown(tree, io, out, b, c); return; }
-      if (type === EV_TEXT) { dispatchTextInput(tree, io, out, s); return; }
-      if (type === EV_MOUSE_LEAVE) {
+      if (type === EV_MOUSE_DOWN) { mouseDown(t, io, out, b, c); }
+      else if (type === EV_MOUSE_UP) { mouseUp(t, io, out, b, c); }
+      else if (type === EV_MOUSE_MOVE) { mouseMove(t, io, out, b, c); }
+      else if (type === EV_WHEEL) { wheel(t, io, out, c); }
+      else if (type === EV_KEY_DOWN) { keyDown(t, io, out, b, c); }
+      else if (type === EV_TEXT) { dispatchTextInput(t, io, out, sTxt); }
+      else if (type === EV_MOUSE_LEAVE || type === EV_FOCUS_OUT) {
         if (io.hoverKey.length > 0) { io.hoverKey = ""; out.redraw = true; }
-        return;
       }
-      if (type === EV_FOCUS_OUT) {
-        if (io.hoverKey.length > 0) { io.hoverKey = ""; out.redraw = true; }
-        return;
-      }
+      if (out.redraw) w.needsRedraw = true;
     });
 
+    // Timers fire on the render thread, between event dispatch and paint, so a
+    // callback that mutates state is guaranteed to be reflected in the next
+    // frame rather than racing it.
+    if (timerTick()) invalidateAll();
+
     if (out.quit) running = false;
-    if (out.redraw) needsRedraw = true;
+    if (out.redraw) invalidateAll();
     // Under a frame budget the loop must keep drawing even when nothing arrives;
     // otherwise a headless run blocks forever waiting for an event that a
     // compositor would have sent and an offscreen driver never will.
-    if (exitAfter > 0) needsRedraw = true;
+    if (exitAfter > 0) invalidateAll();
   }
 
   stats.rssKb = nativeRssKb();
@@ -218,8 +317,9 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
                 " text_cache_hits=" + String(stats.cacheHits) +
                 " text_cache_misses=" + String(stats.cacheMisses));
   }
+  clearTimers();
   closeAll();
-  windowDestroy(win);
+  for (let i = 0; i < wins.length; i++) if (wins[i]!.open) closeWindow(wins[i]!);
   quit();
 }
 

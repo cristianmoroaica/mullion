@@ -44,6 +44,28 @@ interface StyleProps {
   bold?: boolean;
   /** Clip children to this box. Implied by <scroll>. */
   clip?: boolean;
+
+  /** Take the element out of its parent's row or column and position it against
+   *  the parent's padding box instead. */
+  position?: "static" | "absolute";
+  /** Offsets from each edge of the containing block. Pinning both edges of an
+   *  axis sizes the element from the gap between them, so a full-bleed overlay
+   *  needs no knowledge of its container's dimensions. An explicit width or
+   *  height always wins over a second pin. */
+  left?: number;
+  top?: number;
+  right?: number;
+  bottom?: number;
+  /** Paint order among siblings. Ties keep document order. */
+  zIndex?: number;
+
+  /** 0..1, multiplied into every colour this element and its subtree paint.
+   *  Applied per-element rather than by compositing to an offscreen layer, so
+   *  overlapping children inside a faded box blend against each other. */
+  opacity?: number;
+
+  /** How an <image> fills its box. Only meaningful on <image>. */
+  fit?: "contain" | "cover" | "fill";
 }
 
 interface BaseProps {
@@ -90,6 +112,18 @@ interface SpacerProps {
   grow?: number;
 }
 
+/** A picture decoded from disk. PNG and JPEG only.
+ *
+ *  Decoding is cached by `src` for the process lifetime, so the same path in
+ *  many rows costs one decode and one upload. With no width or height given the
+ *  element takes the picture's own pixel size; once a size is imposed, `fit`
+ *  decides how the picture fills it. A `src` that fails to decode lays out
+ *  normally and paints nothing. */
+interface ImageProps extends BaseProps {
+  /** Filesystem path. */
+  src: string;
+}
+
 declare namespace JSX {
   type Element = MullionElement;
   interface ElementChildrenAttribute { children: {} }
@@ -102,5 +136,6 @@ declare namespace JSX {
     field: FieldProps;
     scroll: ScrollProps;
     spacer: SpacerProps;
+    image: ImageProps;
   }
 }

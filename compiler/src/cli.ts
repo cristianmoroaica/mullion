@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { Diag, Lowerer } from "./lower.js";
+import { Diag, Lowerer, alias } from "./lower.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
@@ -58,7 +58,10 @@ function importDeclaration(names: string[], specifier: string): ts.Statement {
   return f.createImportDeclaration(undefined,
     f.createImportClause(false, undefined,
       f.createNamedImports(names.sort().map((n) =>
-        f.createImportSpecifier(false, undefined, f.createIdentifier(n))))),
+        // `import { text as mu$text }` — the alias is what generated code refers
+        // to, so a helper can never collide with a name the app itself imports.
+        f.createImportSpecifier(false, f.createIdentifier(n),
+                                f.createIdentifier(alias(n)))))),
     f.createStringLiteral(specifier), undefined);
 }
 

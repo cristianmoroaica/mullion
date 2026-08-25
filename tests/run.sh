@@ -12,7 +12,14 @@ echo "unit"
 if SDL_VIDEODRIVER=offscreen ./out/unit; then :; else status=1; fi
 
 echo
+echo "capabilities"
+if SDL_VIDEODRIVER=offscreen MULLION_TEST_PNG="${MULLION_TEST_PNG:-/opt/t3code-bin/usr/share/icons/hicolor/128x128/apps/t3code.png}" ./out/caps; then :; else status=1; fi
+
+echo
 ./tests/e2e.sh || status=1
+
+echo
+./tests/showcase.sh || status=1
 
 echo
 [ $status -eq 0 ] && echo "ALL TESTS PASSED" || echo "SUITE FAILED"
