@@ -578,6 +578,16 @@
         "string"
       ],
       "returns": "i32"
+    },
+    {
+      "name": "muOpenPath",
+      "symbol": "mu_open_path",
+      "params": [
+        "i32",
+        "i32",
+        "string"
+      ],
+      "returns": "i32"
     }
   ],
   "libraries": [
@@ -587,6 +597,7 @@
     "SDL3",
     "SDL3_ttf",
     "ssl",
-    "crypto"
+    "crypto",
+    "dbus-1"
   ]
 }

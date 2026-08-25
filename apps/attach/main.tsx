@@ -8,7 +8,9 @@
 
 import { Config, run } from "../../runtime/app.js";
 import { copyFileSync, existsSync } from "node:fs";
-import { ChooseOptions, SaveOptions, chooseFiles, filter, onDrop, saveFile } from "../../runtime/files.js";
+import {
+  ChooseOptions, SaveOptions, chooseFiles, filter, onDrop, openLocalFile, revealLocalFile, saveFile
+} from "../../runtime/files.js";
 
 class State {
   attachments: string[] = [];
@@ -76,6 +78,27 @@ function saveCopy(source: string): void {
   });
 }
 
+// "Open" hands the file to whatever the desktop uses for it; "Show" selects it
+// in the file manager. Both go through the portal, and both tell the user
+// backing out apart from the desktop failing.
+function openIt(path: string, reveal: boolean): void {
+  const verb = reveal ? "reveal" : "open";
+  const cb = (opened: boolean, error: string) => {
+    if (error.length > 0) {
+      state.status = "Could not " + verb + ": " + error;
+      console.log(verb + " error: " + error);
+    } else if (!opened) {
+      state.status = (reveal ? "Reveal" : "Open") + " cancelled.";
+      console.log(verb + ": cancelled");
+    } else {
+      state.status = (reveal ? "Revealed " : "Opened ") + basename(path) + ".";
+      console.log(verb + "ed: " + path);
+    }
+  };
+  if (reveal) revealLocalFile(path, cb);
+  else openLocalFile(path, cb);
+}
+
 function remove(index: number): void {
   state.attachments.splice(index, 1);
   state.status = String(state.attachments.length) + " attached.";
@@ -87,7 +110,18 @@ function Attachment(props: { path: string; index: number }): number {
          style={{ gap: 12, align: "center", paddingY: 8, paddingX: 10, radius: 8,
                   background: "#f2f3f6" }}>
       <text style={{ grow: 1, fontSize: 14, color: "#181a20" }}>{basename(props.path)}</text>
-      <text style={{ fontSize: 12, color: "#9aa0ae" }}>{props.path}</text>
+      <button key={"open-" + String(props.index)} onClick={() => openIt(props.path, false)}
+              style={{ paddingX: 10, paddingY: 5, radius: 6, align: "center",
+                       background: "#ffffff", color: "#3a3f4c", fontSize: 13,
+                       borderWidth: 1, borderColor: "#dcdfe7" }}>
+        Open
+      </button>
+      <button key={"show-" + String(props.index)} onClick={() => openIt(props.path, true)}
+              style={{ paddingX: 10, paddingY: 5, radius: 6, align: "center",
+                       background: "#ffffff", color: "#3a3f4c", fontSize: 13,
+                       borderWidth: 1, borderColor: "#dcdfe7" }}>
+        Show in folder
+      </button>
       <button key={"save-" + String(props.index)} onClick={() => saveCopy(props.path)}
               style={{ paddingX: 10, paddingY: 5, radius: 6, align: "center",
                        background: "#ffffff", color: "#3a3f4c", fontSize: 13,

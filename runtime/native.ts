@@ -317,6 +317,7 @@ export const EV_PICK_DONE = 18;
 declare function muDialogOpen(win: number, mode: number, allowMany: number, filters: string, location: string): number;
 declare function muDialogResolve(req: number, list: string, status: number): number;
 declare function muDropPush(win: number, kind: number, path: string): number;
+declare function muOpenPath(win: number, reveal: number, path: string): number;
 
 export const DIALOG_OPEN = 0;
 export const DIALOG_SAVE = 1;
@@ -334,6 +335,13 @@ export function dialogOpen(win: number, mode: number, allowMany: boolean, filter
  *  process runs under MULLION_DIALOG_TEST; otherwise the platform answers. */
 export function dialogResolve(req: number, list: string, status: number): number {
   return muDialogResolve(req, list, status);
+}
+/** Open a local file with its default application, or reveal it in the file
+ *  manager. Answers as a request: done with count 1 on success, 0 when the
+ *  user backed out, failed with a reason. Negative codes are the caller's to
+ *  report -- ARG when the path is not an absolute, openable local file. */
+export function openPath(win: number, reveal: boolean, path: string): number {
+  return muOpenPath(win, reveal ? 1 : 0, path);
 }
 /** Test hook: queue a drop as the compositor would. kind 0 begin, 1 file, 2 complete. */
 export function dropPush(win: number, kind: number, path: string): void {

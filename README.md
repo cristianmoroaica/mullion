@@ -202,6 +202,18 @@ where it was told. `chooseFolder(opts, done)` picks directories.
 `onDrop(handler)` delivers dropped paths together, in the order dropped, with
 the window position of the drop.
 
+`openLocalFile(path, done)` hands a file the app already holds to whatever the
+desktop uses for it, and `revealLocalFile(path, done)` selects it in the file
+manager. Both go through the portal's OpenURI interface over D-Bus, passing
+the file as a descriptor rather than a path — which is what lets a sandboxed
+desktop grant exactly that file — and answer `(opened, error)`: the user
+backing out of an app chooser is `false` with no error, the desktop being
+unable is an error. Only absolute paths to files that open are accepted; a
+URL or a relative path is refused before anything is asked. Without a portal,
+opening falls back to the desktop's own handler (SDL's `xdg-open`, no shell
+involved); revealing has no fallback that is not a shell, so it fails. This is
+the one place the shim links `libdbus-1` directly; SDL already loads it.
+
 The chooser is SDL's, which on Linux goes through the XDG Desktop Portal over
 D-Bus and falls back to zenity where no portal answers. Under a Wayland
 compositor that is the chooser the compositor vouches for, and the app learns

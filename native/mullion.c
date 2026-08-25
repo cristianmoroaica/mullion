@@ -14,6 +14,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <dbus/dbus.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 // Only the two formats a desktop UI actually ships. Excluding the rest keeps
 // the decoder out of the binary rather than merely unreferenced.
@@ -156,6 +159,8 @@ int mu_init(void) {
   if (!TTF_Init()) { SDL_Quit(); return MU_ERR_PLATFORM; }
   g_ready = 1;
   g_dialog_event = SDL_RegisterEvents(1);
+  // The portal is spoken to from worker threads, one private connection each.
+  dbus_threads_init_default();
   g_dialog_test  = getenv("MULLION_DIALOG_TEST") != NULL;
   return MU_OK;
 }
@@ -751,7 +756,9 @@ typedef struct {
   int                  nfilters;
   SDL_DialogFileFilter filters[MU_MAX_FILTER];
   char                *text;    // backing store for filter names and patterns
-  char                *folder;
+  char                *folder;  // start location; the path, for open/reveal
+  int                  fd;      // the file handed to the portal, for open/reveal
+  int                  reveal;
 } MuDialog;
 
 static MuDialog   g_dialog[MU_MAX_DIALOG];
@@ -857,6 +864,169 @@ int mu_dialog_open(int win, int mode, int allow_many, const uint8_t *filters, si
     if (mode == 0)      SDL_ShowOpenFileDialog(dialog_cb, ud, s->w, f, d->nfilters, d->folder, allow_many != 0);
     else if (mode == 1) SDL_ShowSaveFileDialog(dialog_cb, ud, s->w, f, d->nfilters, d->folder);
     else                SDL_ShowOpenFolderDialog(dialog_cb, ud, s->w, d->folder, allow_many != 0);
+    return h;
+  }
+  return MU_ERR_FULL;
+}
+
+// ---------------------------------------------------------------- open, reveal
+
+// Opening a file with its default application, or showing it in the file
+// manager, goes through the portal's OpenURI interface. The file crosses as a
+// descriptor rather than a path, which is what lets a sandboxed desktop grant
+// exactly that file and nothing else. The call may take as long as the user
+// takes over an app chooser, so it runs on its own thread with a private bus
+// connection and reports back through the request events.
+static const char *PORTAL_NAME = "org.freedesktop.portal.Desktop";
+static const char *PORTAL_PATH = "/org/freedesktop/portal/desktop";
+
+static void add_dict_string(DBusMessageIter *dict, const char *key, const char *value) {
+  DBusMessageIter entry, var;
+  dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+  dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+  dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &var);
+  dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &value);
+  dbus_message_iter_close_container(&entry, &var);
+  dbus_message_iter_close_container(dict, &entry);
+}
+
+static void add_dict_bool(DBusMessageIter *dict, const char *key, int value) {
+  DBusMessageIter entry, var;
+  dbus_bool_t b = value ? TRUE : FALSE;
+  dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+  dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+  dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "b", &var);
+  dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &b);
+  dbus_message_iter_close_container(&entry, &var);
+  dbus_message_iter_close_container(dict, &entry);
+}
+
+// The portal answers with a Response signal on a request object whose path is
+// derived from our unique name and a token we choose. Subscribing before the
+// call is what makes a fast answer impossible to miss.
+static int open_thread(void *arg) {
+  MuDialog *d = arg;
+  int req = mu_pack((int)(d - g_dialog), d->gen);
+  DBusError err;
+  dbus_error_init(&err);
+  DBusConnection *c = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
+  if (!c) {
+    if (!d->reveal && SDL_OpenURL(d->text)) { dialog_post(req, 1, 1, ""); }
+    else dialog_post(req, 2, 0, err.message ? err.message : "no session bus");
+    dbus_error_free(&err);
+    close(d->fd);
+    return 0;
+  }
+  dbus_connection_set_exit_on_disconnect(c, FALSE);
+
+  char sender[128];
+  const char *unique = dbus_bus_get_unique_name(c);
+  size_t n = 0;
+  for (const char *p = unique && *unique == ':' ? unique + 1 : ""; *p && n < sizeof(sender) - 1; p++)
+    sender[n++] = *p == '.' ? '_' : *p;
+  sender[n] = '\0';
+  char token[32];
+  snprintf(token, sizeof(token), "mullion%d", req & 0x7fffffff);
+  char reqpath[256];
+  snprintf(reqpath, sizeof(reqpath), "/org/freedesktop/portal/desktop/request/%s/%s", sender, token);
+  char match[400];
+  snprintf(match, sizeof(match),
+           "type='signal',interface='org.freedesktop.portal.Request',member='Response',path='%s'", reqpath);
+  dbus_bus_add_match(c, match, NULL);
+  dbus_connection_flush(c);
+
+  DBusMessage *m = dbus_message_new_method_call(PORTAL_NAME, PORTAL_PATH, "org.freedesktop.portal.OpenURI",
+                                                d->reveal ? "OpenDirectory" : "OpenFile");
+  DBusMessageIter it, dict;
+  const char *parent = "";
+  dbus_message_iter_init_append(m, &it);
+  dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &parent);
+  dbus_message_iter_append_basic(&it, DBUS_TYPE_UNIX_FD, &d->fd);
+  dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
+  add_dict_string(&dict, "handle_token", token);
+  if (!d->reveal) { add_dict_bool(&dict, "ask", 0); add_dict_bool(&dict, "writable", 0); }
+  dbus_message_iter_close_container(&it, &dict);
+
+  DBusMessage *reply = dbus_connection_send_with_reply_and_block(c, m, 10000, &err);
+  dbus_message_unref(m);
+  int result = -1;
+  char why[256] = "";
+  if (!reply) {
+    // No portal on this desktop. Opening still has the desktop's own handler
+    // to fall back on; revealing has nothing that is not a shell.
+    if (!d->reveal && SDL_OpenURL(d->text)) result = 0;
+    else snprintf(why, sizeof(why), "%s", err.message ? err.message : "the portal did not answer");
+    dbus_error_free(&err);
+  } else {
+    const char *got = NULL;
+    if (dbus_message_get_args(reply, NULL, DBUS_TYPE_OBJECT_PATH, &got, DBUS_TYPE_INVALID) &&
+        got && strcmp(got, reqpath) != 0) {
+      // An older portal names the request itself; listen there too.
+      snprintf(reqpath, sizeof(reqpath), "%s", got);
+      snprintf(match, sizeof(match),
+               "type='signal',interface='org.freedesktop.portal.Request',member='Response',path='%s'", reqpath);
+      dbus_bus_add_match(c, match, NULL);
+      dbus_connection_flush(c);
+    }
+    dbus_message_unref(reply);
+    Uint64 deadline = SDL_GetTicks() + 120000;
+    while (result < 0 && SDL_GetTicks() < deadline) {
+      if (!dbus_connection_read_write(c, 250)) { snprintf(why, sizeof(why), "lost the session bus"); break; }
+      DBusMessage *sig;
+      while ((sig = dbus_connection_pop_message(c))) {
+        if (dbus_message_is_signal(sig, "org.freedesktop.portal.Request", "Response") &&
+            dbus_message_has_path(sig, reqpath)) {
+          DBusMessageIter ri;
+          dbus_uint32_t code = 2;
+          if (dbus_message_iter_init(sig, &ri) && dbus_message_iter_get_arg_type(&ri) == DBUS_TYPE_UINT32)
+            dbus_message_iter_get_basic(&ri, &code);
+          result = (int)code;
+        }
+        dbus_message_unref(sig);
+      }
+    }
+    if (result < 0 && !why[0]) snprintf(why, sizeof(why), "no answer from the portal");
+  }
+  dbus_connection_close(c);
+  dbus_connection_unref(c);
+  close(d->fd);
+  // Portal codes: 0 done, 1 the user cancelled, 2 it could not be done.
+  if (result == 0)      dialog_post(req, 1, 1, "");
+  else if (result == 1) dialog_post(req, 1, 0, "");
+  else                  dialog_post(req, 2, 0, why[0] ? why : "the desktop could not open it");
+  return 0;
+}
+
+// Open `path` with its default application (reveal 0) or show it in the file
+// manager (reveal 1). Local files only: the path must open, which is also
+// what rejects URLs. Answers like a chooser: done with count 1 on success,
+// 0 when the user backed out of an app chooser, failed with a reason.
+int mu_open_path(int win, int reveal, const uint8_t *path, size_t len) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (!g_dialog_event) return MU_ERR_INIT;
+  if (!len || path[0] != '/') return MU_ERR_ARG;
+  for (int i = 0; i < MU_MAX_DIALOG; i++) {
+    MuDialog *d = &g_dialog[i];
+    if (d->used) continue;
+    d->text = SDL_malloc(len + 8);
+    if (!d->text) return MU_ERR_PLATFORM;
+    memcpy(d->text, "file://", 7);
+    memcpy(d->text + 7, path, len);
+    d->text[len + 7] = '\0';
+    d->fd = open(d->text + 7, O_RDONLY | O_CLOEXEC);
+    if (d->fd < 0) { SDL_free(d->text); d->text = NULL; return MU_ERR_ARG; }
+    d->folder = NULL;
+    d->nfilters = 0;
+    d->reveal = reveal != 0;
+    d->win = win;
+    d->used = 1;
+    d->gen++;
+    int h = mu_pack(i, d->gen);
+    if (g_dialog_test) { close(d->fd); d->fd = -1; return h; }
+    SDL_Thread *t = SDL_CreateThread(open_thread, "mullion-open", d);
+    if (!t) { close(d->fd); dialog_free(d); return MU_ERR_PLATFORM; }
+    SDL_DetachThread(t);
     return h;
   }
   return MU_ERR_FULL;

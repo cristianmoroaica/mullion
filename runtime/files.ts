@@ -7,7 +7,7 @@
 // what lets a button handler open a chooser without stalling rendering or
 // input, and what keeps the window painting while the chooser is up.
 
-import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve } from "./native.js";
+import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, openPath } from "./native.js";
 
 export class FileFilter {
   name: string = "";
@@ -39,6 +39,8 @@ export type Chosen = (paths: string[], error: string) => void;
 class Pending {
   req: number = 0;
   paths: string[] = [];
+  /** What the platform counted as done: paths for a chooser, 1 for an open. */
+  count: number = 0;
   error: string = "";
   done: Chosen;
   constructor(done: Chosen) { this.done = done; }
@@ -123,6 +125,46 @@ export function chooseFolder(opts: ChooseOptions, done: Chosen): void {
   begin(DIALOG_FOLDER, opts.multiple, "", opts.folder, done);
 }
 
+/** Whether the desktop did it. Not doing it is two different things: `opened`
+ *  false with an empty error is the user backing out of an app chooser; a
+ *  non-empty error is the desktop being unable to. */
+export type Opened = (opened: boolean, error: string) => void;
+
+function launch(path: string, reveal: boolean, done: Opened): void {
+  const p = new Pending((paths: string[], error: string) => { /* replaced below */ });
+  p.done = (paths: string[], error: string) => { done(paths.length >= 0 && p.count > 0, error); };
+  if (path.length === 0 || path.charAt(0) !== "/") {
+    // Only local files already held by the app. A URL, a relative path or an
+    // empty one is refused here rather than handed to the desktop.
+    p.error = "not a local file path: " + path;
+    failed.push(p);
+    return;
+  }
+  if (frontWin === 0) {
+    p.error = "no window to attach the request to";
+    failed.push(p);
+    return;
+  }
+  const req = openPath(frontWin, reveal, path);
+  if (req < 0) {
+    p.error = req === -5 ? "the file could not be opened: " + path
+            : req === -3 ? "too many requests open at once" : "the desktop could not be asked";
+    failed.push(p);
+    return;
+  }
+  p.req = req;
+  inflight.push(p);
+}
+
+/** Open a local file with whatever the desktop uses for it. Goes through the
+ *  portal's OpenURI as a file descriptor, so a sandboxed desktop grants that
+ *  one file and nothing else; with no portal, the desktop's own handler. */
+export function openLocalFile(path: string, done: Opened): void { launch(path, false, done); }
+
+/** Show a local file in the file manager, selected. Portal only: there is no
+ *  fallback for this that is not a shell. */
+export function revealLocalFile(path: string, done: Opened): void { launch(path, true, done); }
+
 /** Outstanding requests. Exposed so a test can wait for the chooser to close. */
 export function pending(): number { return inflight.length; }
 
@@ -155,6 +197,7 @@ export function pickDone(req: number, count: number, status: number, error: stri
   const p = take(req);
   if (p === null) return;
   inflight.splice(inflight.indexOf(p), 1);
+  p.count = count;
   if (status < 0) {
     p.done([], error.length > 0 ? error : "the file chooser failed");
     return;

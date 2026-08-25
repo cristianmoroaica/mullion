@@ -334,6 +334,9 @@ export function runLoop(): void {
       } else {
         throw new Error("mullion: unknown drive action '" + verb + "'");
       }
+      // A request refused before it left the process answers on the next
+      // turn; a script that expects the error must see it before its next step.
+      if (filesTick()) active.needsRedraw = true;
       if (out.quit) running = false;
       active.needsRedraw = true;
       continue;

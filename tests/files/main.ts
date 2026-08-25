@@ -3,7 +3,8 @@
 // failure are told apart, and paths cross the FFI whole. Runs under
 // MULLION_DIALOG_TEST, so nothing is shown.
 import { init, quit, windowCreate, windowDestroy, pumpEvents } from "../../runtime/native.js";
-import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, dropPush } from "../../runtime/native.js";
+import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, dropPush, openPath } from "../../runtime/native.js";
+import { writeFileSync, unlinkSync } from "node:fs";
 import {
   EV_DROP_BEGIN, EV_DROP_COMPLETE, EV_DROP_FILE, EV_PICK_DONE, EV_PICK_FILE
 } from "../../runtime/native.js";
@@ -111,6 +112,33 @@ evs = drain();
 ok("folders arrive in order", evs.length === 3 && evs[0]!.s === "/tmp/a" && evs[1]!.s === "/tmp/b" &&
    evs[2]!.b === 2, summary(evs));
 ok("an unknown mode is an argument error", dialogOpen(win, 7, false, "", "") === -5, "");
+
+// Opening and revealing use the same requests. The file must exist and be
+// local: that is checked before anything is asked of the desktop.
+const held = "/tmp/mullion-files-test Ünï.txt";
+writeFileSync(held, "held by the app\n");
+const opn = openPath(win, false, held);
+ok("open takes a local file", opn > 0, String(opn));
+dialogResolve(opn, held, 0);
+evs = drain();
+ok("open success is done with count 1", evs.length === 2 && evs[1]!.type === EV_PICK_DONE && evs[1]!.b === 1,
+   summary(evs));
+const rev = openPath(win, true, held);
+ok("reveal takes a local file", rev > 0, String(rev));
+dialogResolve(rev, "", 0);
+evs = drain();
+ok("backing out is done with count 0 and no error", evs.length === 1 && evs[0]!.b === 0 && evs[0]!.c === 0 &&
+   evs[0]!.s === "", summary(evs));
+const rev2 = openPath(win, true, held);
+dialogResolve(rev2, "no file manager", 1);
+evs = drain();
+ok("a desktop that cannot is a failure with a reason", evs.length === 1 && evs[0]!.c < 0 &&
+   evs[0]!.s === "no file manager", summary(evs));
+unlinkSync(held);
+ok("a missing file is refused before asking", openPath(win, false, held) === -5, "");
+ok("a relative path is refused", openPath(win, false, "notes.txt") === -5, "");
+ok("a URL is refused", openPath(win, false, "https://example.com/x.pdf") === -5, "");
+ok("an empty path is refused", openPath(win, false, "") === -5, "");
 
 // A drop goes through the same dispatch a compositor's would.
 dropPush(win, 0, "");

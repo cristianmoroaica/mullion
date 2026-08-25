@@ -95,6 +95,37 @@ printf 'hello attachment\n' > "$test_root/src/note.txt"
 out=$(drive "drop:$test_root/src/note.txt|$SAVE|pick:$test_root/dst/copy of note.txt")
 check "copy written" "$(cat "$test_root/dst/copy of note.txt" 2>/dev/null)" "hello attachment"
 
+# "Open" and "Show in folder" on the first row. These need a file that exists:
+# the runtime checks that before asking the desktop anything.
+OPEN="click:284,142"
+SHOW="click:374,142"
+mkdir -p "$test_root/held"
+held="$test_root/held/Ünï held.pdf"
+printf 'pdf\n' > "$held"
+
+echo "files: opening a held file reports success"
+out=$(drive "drop:$held|$OPEN|pick:$held")
+check "opened" "$(printf '%s\n' "$out" | grep '^opened: ')" "opened: $held"
+
+echo "files: backing out of an app chooser is not an error"
+out=$(drive "drop:$held|$OPEN|pick:")
+check "cancel reported" "$(printf '%s\n' "$out" | grep -c '^open: cancelled')" "1"
+check "no error" "$(printf '%s\n' "$out" | grep -c '^open error')" "0"
+
+echo "files: a desktop that cannot open the file is an error"
+out=$(drive "drop:$held|$OPEN|pickfail:no handler for application/pdf")
+check "error reported" "$(printf '%s\n' "$out" | grep '^open error')" "open error: no handler for application/pdf"
+
+echo "files: revealing goes through the same request"
+out=$(drive "drop:$held|$SHOW|pick:$held")
+check "revealed" "$(printf '%s\n' "$out" | grep '^revealed: ')" "revealed: $held"
+out=$(drive "drop:$held|$SHOW|pickfail:no file manager")
+check "reveal failure reported" "$(printf '%s\n' "$out" | grep '^reveal error')" "reveal error: no file manager"
+
+echo "files: a file that is not there is refused before the desktop is asked"
+out=$(drive "drop:$first|$OPEN")
+check "error names the path" "$(printf '%s\n' "$out" | grep '^open error')" "open error: the file could not be opened: $first"
+
 echo "files: a second chooser click while one is open is not lost"
 out=$(drive "$BTN|$BTN|pick:$first|pick:$second")
 check "both answered" "$(printf '%s\n' "$out" | grep -c '^picked: ')" "2"
