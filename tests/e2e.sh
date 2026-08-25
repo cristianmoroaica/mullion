@@ -7,9 +7,16 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-APP=out/tasks
-DATA="$HOME/.local/share/mullion/tasks.txt"
-SHOTS=out/shots
+repo=$(pwd)
+test_root=$(mktemp -d /tmp/mullion-e2e.XXXXXX)
+trap 'rm -rf -- "$test_root"' EXIT
+
+APP="$repo/out/tasks"
+# Run with HOME absent from inside a private directory. The sample app then
+# takes its documented local fallback (".") and no parallel suite—or real user
+# data under ~/.local/share—can share this fixture.
+DATA="$test_root/.local/share/mullion/tasks.txt"
+SHOTS="$test_root/shots"
 mkdir -p "$SHOTS"
 pass=0
 fail=0
@@ -32,8 +39,8 @@ seed() {
 }
 
 drive() {
-  SDL_VIDEODRIVER=offscreen MULLION_DRIVE="$1" MULLION_EXIT_AFTER=40 \
-    timeout 60 "$APP" >/dev/null 2>&1
+  (cd "$test_root" && env -u HOME SDL_VIDEODRIVER=offscreen \
+    MULLION_DRIVE="$1" MULLION_EXIT_AFTER=40 timeout 60 "$APP" >/dev/null 2>&1)
 }
 
 echo "e2e: typing into a field and pressing Add persists a task"

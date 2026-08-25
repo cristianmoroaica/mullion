@@ -2,6 +2,9 @@
 # The whole suite: toolchain guard, native unit tests, end-to-end interaction.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+mkdir -p out
+exec 9>out/.pipeline.lock
+flock 9
 status=0
 
 echo "toolchain"

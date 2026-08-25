@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 SCRIPTC="${MULLION_SCRIPTC:-../scriptc-fork/packages/cli/dist/bootstrap.js}"
 out=$(mktemp -u /tmp/mullion-probe.XXXX)
 
-if ! node "$SCRIPTC" build tests/toolchain/probe.ts --ffi tests/toolchain/probe-ffi.json -o "$out" >/dev/null 2>&1; then
+if ! scripts/run-scriptc.sh "$SCRIPTC" build tests/toolchain/probe.ts \
+    --ffi tests/toolchain/probe-ffi.json -o "$out" >/dev/null 2>&1; then
   echo "  FAIL probe did not build"
   exit 1
 fi

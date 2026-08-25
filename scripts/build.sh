@@ -2,24 +2,31 @@
 # Builds everything: the C shim, the TSX compiler, and every app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+mkdir -p out
+
+# The built executables and native archive are shared workspace artifacts. A
+# second agent may request a build, but it must not rewrite them midway through
+# this one (or while tests hold the same lock).
+exec 9>out/.pipeline.lock
+flock 9
 
 bash scripts/build-native.sh
 node_modules/.bin/tsc -p compiler/tsconfig.json
 echo "built compiler/dist"
 
 SCRIPTC="${MULLION_SCRIPTC:-../scriptc-fork/packages/cli/dist/bootstrap.js}"
-mkdir -p out
+RUN_SCRIPTC="$PWD/scripts/run-scriptc.sh"
 
 node compiler/dist/cli.js build apps/tasks/main.tsx -o out/tasks
 node compiler/dist/cli.js build apps/showcase/main.tsx -o out/showcase
-node "$SCRIPTC" build apps/demo/main.ts --ffi runtime/ffi.json -o out/demo >/dev/null
-node "$SCRIPTC" build tests/unit/main.ts --ffi runtime/ffi.json -o out/unit >/dev/null
-node "$SCRIPTC" build tests/caps/main.ts --ffi runtime/ffi.json -o out/caps >/dev/null
-node "$SCRIPTC" build tests/net/main.ts --ffi runtime/ffi.json -o out/net >/dev/null
-node "$SCRIPTC" build tests/files/main.ts --ffi runtime/ffi.json -o out/files >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build apps/demo/main.ts --ffi runtime/ffi.json -o out/demo >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build tests/unit/main.ts --ffi runtime/ffi.json -o out/unit >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build tests/caps/main.ts --ffi runtime/ffi.json -o out/caps >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build tests/net/main.ts --ffi runtime/ffi.json -o out/net >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build tests/files/main.ts --ffi runtime/ffi.json -o out/files >/dev/null
 node compiler/dist/cli.js build apps/t3/main.tsx -o out/t3
 node compiler/dist/cli.js build apps/attach/main.tsx -o out/attach
-node "$SCRIPTC" build tests/net/wsmain.ts --ffi runtime/ffi.json -o out/ws >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build tests/net/wsmain.ts --ffi runtime/ffi.json -o out/ws >/dev/null
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 

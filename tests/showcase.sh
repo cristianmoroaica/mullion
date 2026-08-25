@@ -5,7 +5,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-shots=out/shots
+shots=$(mktemp -d /tmp/mullion-showcase.XXXXXX)
+trap 'rm -rf -- "$shots"' EXIT
 mkdir -p "$shots"
 pass=0; fail=0
 

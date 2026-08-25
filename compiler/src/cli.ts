@@ -173,10 +173,11 @@ function build(entry: string, output: string, extraArgs: string[]): void {
 
   const scriptc = process.env["MULLION_SCRIPTC"] ??
     path.join(REPO, "..", "scriptc-fork", "packages", "cli", "dist", "bootstrap.js");
+  const runner = path.join(REPO, "scripts", "run-scriptc.sh");
   const args = ["build", generatedEntry, "--ffi", path.join(RUNTIME, "ffi.json"),
                 "-o", path.resolve(output), ...extraArgs];
   try {
-    execFileSync(process.execPath, [scriptc, ...args], { stdio: "inherit", cwd: REPO });
+    execFileSync(runner, [scriptc, ...args], { stdio: "inherit", cwd: REPO });
   } catch {
     fail("scriptc build failed");
   }
