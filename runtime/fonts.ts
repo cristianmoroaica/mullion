@@ -3,7 +3,7 @@
 // for the process lifetime rather than reference counted per node.
 
 import {
-  fontAddFallback,
+  fontAddFallbackPath,
   fontAscent,
   fontClose,
   fontLineHeight,
@@ -60,9 +60,11 @@ function open(size: number, bold: boolean): Entry {
     // A missing fallback is not fatal — it only means rarer glyphs come out as
     // tofu, which is better than refusing to start.
     try {
-      fontAddFallback(handle, fontOpen(fallbacks[i]!, px));
+      // The face opens directly into the primary's native ownership chain and
+      // never consumes an app-visible handle, even transiently.
+      fontAddFallbackPath(handle, fallbacks[i]!, px);
     } catch (e) {
-      // intentionally ignored
+      // intentionally ignored; native closes a face if attaching it fails
     }
   }
   const e = new Entry(size, bold, handle, fontLineHeight(handle), fontAscent(handle));

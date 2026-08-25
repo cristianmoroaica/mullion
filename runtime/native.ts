@@ -16,6 +16,7 @@ declare function muWindowSetTitle(win: number, title: string): number;
 
 declare function muFontOpen(name: string, sizePt: number): number;
 declare function muFontAddFallback(font: number, fallback: number): number;
+declare function muFontAddFallbackPath(font: number, name: string, sizePt: number): number;
 declare function muFontLineHeight(font: number): number;
 declare function muFontAscent(font: number): number;
 declare function muFontClose(font: number): number;
@@ -119,8 +120,15 @@ export function windowSetTitle(win: number, title: string): void { check(muWindo
 export function fontOpen(name: string, sizePt: number): number {
   return check(muFontOpen(name, sizePt), "font open '" + name + "'");
 }
+/** Attach `fallback` and transfer its ownership to `font`; the fallback handle
+ *  must not be used or closed after this succeeds. */
 export function fontAddFallback(font: number, fallback: number): void {
   check(muFontAddFallback(font, fallback), "font fallback");
+}
+/** Open a fallback directly into `font`'s owned chain without allocating a
+ *  public handle for the fallback face. */
+export function fontAddFallbackPath(font: number, name: string, sizePt: number): void {
+  check(muFontAddFallbackPath(font, name, sizePt), "font fallback '" + name + "'");
 }
 export function fontLineHeight(font: number): number { return check(muFontLineHeight(font), "line height"); }
 export function fontAscent(font: number): number { return check(muFontAscent(font), "ascent"); }

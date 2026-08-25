@@ -130,6 +130,14 @@ an entry holds a texture sized to its text run: the same 512 slots hold far more
 in a wide window than a narrow one, and LRU that only evicts to make room never
 gives the difference back.
 
+Fallback faces belong to a font chain rather than occupying public handles of
+their own. The fixed table therefore holds 32 distinct size/weight chains; each
+chain may carry the app's configured fallbacks, and repeated `get()` calls reuse
+the whole chain. Closing a chain closes every face exactly once. The handle
+limit is no longer multiplied by the number of scripts covered, but memory still
+is: every fallback is a separate `TTF_Font` at every size, so apps should opt in
+only to the scripts they actually render.
+
 ## Networking
 
 `native/http.c` is an asynchronous HTTP/1.1 client. Two constraints shaped it.

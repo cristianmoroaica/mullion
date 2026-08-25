@@ -84,6 +84,16 @@
       "returns": "i32"
     },
     {
+      "name": "muFontAddFallbackPath",
+      "symbol": "mu_font_add_fallback_path",
+      "params": [
+        "i32",
+        "string",
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
       "name": "muFontLineHeight",
       "symbol": "mu_font_line_height",
       "params": [

@@ -70,11 +70,20 @@ typedef struct {
   int           used;
 } MuWin;
 
+// Fallback faces are owned by their primary font after they are attached. They
+// remain live for SDL_ttf's fallback chain, but no longer consume app-visible
+// handle slots of their own.
+typedef struct MuFallback {
+  TTF_Font          *f;
+  struct MuFallback *next;
+} MuFallback;
+
 typedef struct {
-  TTF_Font *f;
-  int       gen;
-  int       used;
-  int       line_height;
+  TTF_Font   *f;
+  MuFallback *fallbacks;
+  int         gen;
+  int         used;
+  int         line_height;
 } MuFont;
 
 // One rasterised run of text, keyed by (font, colour, string). Runs are re-drawn
@@ -232,27 +241,34 @@ static int find_font_file(const char *name, char *out, size_t outsz) {
   return 0;
 }
 
-int mu_font_open(const uint8_t *name, size_t len, int size_pt) {
-  if (!g_ready) return MU_ERR_INIT;
-  if (size_pt <= 0 || size_pt > 512) return MU_ERR_ARG;
-
+static int font_path(const uint8_t *name, size_t len, char *path, size_t path_cap) {
   char req[256];
   size_t n = len < sizeof(req) - 1 ? len : sizeof(req) - 1;
   if (name && n) memcpy(req, name, n);
   req[n] = '\0';
 
-  char path[512];
   if (req[0] == '/') {
-    SDL_strlcpy(path, req, sizeof(path));
-  } else if (!find_font_file(req, path, sizeof(path))) {
+    SDL_strlcpy(path, req, path_cap);
+  } else if (!find_font_file(req, path, path_cap)) {
     return MU_ERR_ARG;
   }
+  return MU_OK;
+}
+
+int mu_font_open(const uint8_t *name, size_t len, int size_pt) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (size_pt <= 0 || size_pt > 512) return MU_ERR_ARG;
+
+  char path[512];
+  int resolved = font_path(name, len, path, sizeof(path));
+  if (resolved != MU_OK) return resolved;
 
   for (int i = 0; i < MU_MAX_FONT; i++) {
     MuFont *s = &g_font[i];
     if (s->used) continue;
     s->f = TTF_OpenFont(path, (float)size_pt);
     if (!s->f) return MU_ERR_PLATFORM;
+    s->fallbacks = NULL;
     s->line_height = TTF_GetFontHeight(s->f);
     s->used = 1;
     s->gen++;
@@ -262,23 +278,87 @@ int mu_font_open(const uint8_t *name, size_t len, int size_pt) {
 }
 
 // Chain a second face behind `font` so glyphs it lacks (CJK, emoji, symbols)
-// still render instead of coming out as tofu.
+// still render instead of coming out as tofu. On success ownership transfers
+// to the primary chain and the fallback's public handle becomes stale. This is
+// what lets 16 size/weight pairs with three fallbacks use 16 slots, not 64.
+static int font_adopt_fallback(MuFont *primary, TTF_Font *fallback) {
+  MuFallback *owned = (MuFallback *)SDL_malloc(sizeof(*owned));
+  if (!owned) return MU_ERR_PLATFORM;
+  if (!TTF_AddFallbackFont(primary->f, fallback)) {
+    SDL_free(owned);
+    return MU_ERR_PLATFORM;
+  }
+  owned->f = fallback;
+  owned->next = primary->fallbacks;
+  primary->fallbacks = owned;
+  return MU_OK;
+}
+
 int mu_font_add_fallback(int font, int fallback) {
   MuFont *a = font_of(font), *b = font_of(fallback);
   if (!a || !b) return MU_ERR_HANDLE;
-  return TTF_AddFallbackFont(a->f, b->f) ? MU_OK : MU_ERR_PLATFORM;
+  if (a == b || b->fallbacks) return MU_ERR_ARG;
+
+  int adopted = font_adopt_fallback(a, b->f);
+  if (adopted != MU_OK) return adopted;
+
+  // A caller could have measured or drawn with the face before attaching it.
+  // Its handle is about to become invalid, so no cache entry may retain it.
+  for (int i = 0; i < MU_TEXT_CACHE; i++)
+    if (g_text[i].used && g_text[i].font == fallback) text_cache_release(&g_text[i]);
+
+  b->used = 0;
+  b->f = NULL;
+  b->line_height = 0;
+  return MU_OK;
+}
+
+// The registry uses this path: open directly into the primary's owned chain,
+// never spending even a transient public slot. Thus all 32 public handles can
+// be primary size/weight pairs and every one may still carry fallbacks.
+int mu_font_add_fallback_path(int font, const uint8_t *name, size_t len, int size_pt) {
+  MuFont *primary = font_of(font);
+  if (!primary) return MU_ERR_HANDLE;
+  if (size_pt <= 0 || size_pt > 512) return MU_ERR_ARG;
+
+  char path[512];
+  int resolved = font_path(name, len, path, sizeof(path));
+  if (resolved != MU_OK) return resolved;
+  TTF_Font *fallback = TTF_OpenFont(path, (float)size_pt);
+  if (!fallback) return MU_ERR_PLATFORM;
+  int adopted = font_adopt_fallback(primary, fallback);
+  if (adopted != MU_OK) TTF_CloseFont(fallback);
+  return adopted;
 }
 
 int mu_font_line_height(int font) { MuFont *s = font_of(font); return s ? s->line_height : MU_ERR_HANDLE; }
 int mu_font_ascent(int font)      { MuFont *s = font_of(font); return s ? TTF_GetFontAscent(s->f) : MU_ERR_HANDLE; }
 
+static void font_release(MuFont *s, int font) {
+  for (int i = 0; i < MU_TEXT_CACHE; i++)
+    if (g_text[i].used && g_text[i].font == font) { text_cache_release(&g_text[i]); }
+
+  // SDL_ttf borrows fallbacks rather than owning them. Break the links before
+  // closing each face, then dispose the ownership nodes themselves.
+  TTF_ClearFallbackFonts(s->f);
+  MuFallback *next = s->fallbacks;
+  while (next) {
+    MuFallback *owned = next;
+    next = owned->next;
+    TTF_CloseFont(owned->f);
+    SDL_free(owned);
+  }
+  TTF_CloseFont(s->f);
+  s->fallbacks = NULL;
+  s->used = 0;
+  s->f = NULL;
+  s->line_height = 0;
+}
+
 int mu_font_close(int font) {
   MuFont *s = font_of(font);
   if (!s) return MU_ERR_HANDLE;
-  for (int i = 0; i < MU_TEXT_CACHE; i++)
-    if (g_text[i].used && g_text[i].font == font) { text_cache_release(&g_text[i]); }
-  TTF_CloseFont(s->f);
-  s->used = 0; s->f = NULL;
+  font_release(s, font);
   return MU_OK;
 }
 
@@ -1020,7 +1100,7 @@ int mu_quit(void) {
   for (int i = 0; i < MU_TEXT_CACHE; i++)
     if (g_text[i].used) { text_cache_release(&g_text[i]); }
   for (int i = 0; i < MU_MAX_FONT; i++)
-    if (g_font[i].used) { TTF_CloseFont(g_font[i].f); g_font[i].used = 0; }
+    if (g_font[i].used) font_release(&g_font[i], mu_pack(i, g_font[i].gen));
   for (int i = 0; i < MU_MAX_WIN; i++)
     if (g_win[i].used) { SDL_DestroyRenderer(g_win[i].r); SDL_DestroyWindow(g_win[i].w); g_win[i].used = 0; }
   if (g_ready) { TTF_Quit(); SDL_Quit(); g_ready = 0; }
