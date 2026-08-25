@@ -145,16 +145,23 @@ export class Node {
   w: number = 0;
   h: number = 0;
   contentW: number = 0;
-  /** The narrowest this node can be without its text overflowing: the widest
-   *  single unbreakable run. CSS calls this min-content, and it is the floor a
-   *  flex item may shrink to. `contentW` is the max-content width, which is a
-   *  preference rather than a limit -- treating it as a limit makes a pane in a
-   *  row refuse to shrink and overflow the window instead of wrapping. */
-  minContentW: number = 0;
   contentH: number = 0;
   scrollY: number = 0;
   /** Wrapped text lines, filled in during measurement so paint never re-wraps. */
   lines: string[] = [];
+  /** The width `lines` was wrapped to, or -1 if this node has not been measured.
+   *  Recorded so the next frame can tell whether the same wrap still applies.
+   *
+   *  There are two slots because a row's children are measured twice in a
+   *  frame: once against the container's whole width to find their basis, and
+   *  again at the width `grow` actually gave them. Keeping only the last would
+   *  make the next frame miss on the first of those two measurements and
+   *  re-wrap the entire subtree for nothing. */
+  wrapW: number = -1;
+  altW: number = -1;
+  altLines: string[] = [];
+  altContentW: number = 0;
+  altContentH: number = 0;
 
   onClick: number = -1;      // index into Tree.clickHandlers, -1 for none
   onInput: number = -1;      // index into Tree.inputHandlers

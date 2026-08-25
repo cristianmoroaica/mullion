@@ -501,7 +501,113 @@ function testRowChildWrapsAtFinalWidth(): void {
 
 init();
 testGrowExact();
+
+// ---- wrapped lines are carried across frames, but only when they still apply.
+// Layout consults the previous frame's tree to avoid re-wrapping text that has
+// not changed. If that reuse were ever taken when the text, the font or the
+// width had moved, the window would paint last frame's words at this frame's
+// size, so each of those is checked here.
+function testWrapReuseAcrossFrames(): void {
+  const body =
+    "The quick brown fox jumps over the lazy dog and keeps on running well past "
+    + "the edge of the page and onwards into the margin beyond it.";
+
+  function build(text: string, size: number): Tree {
+    const t = new Tree();
+    const root = makeBox(t, styled());
+    t.root = root;
+    const n = t.create(TAG_TEXT, styled());
+    t.node(n).text = text;
+    t.node(n).style.fontSize = size;
+    t.append(root, n);
+    return t;
+  }
+
+  const first = build(body, 14);
+  layout(first, 400, 600);
+  const wrapped = first.node(1).lines.length;
+  ok("the text wrapped to more than one line", wrapped > 1);
+
+  // Same everything: the lines may be reused, and must be identical.
+  const same = build(body, 14);
+  layout(same, 400, 600, first);
+  eq("an unchanged node keeps its line count", same.node(1).lines.length, wrapped);
+  ok("an unchanged node keeps its first line",
+     same.node(1).lines[0] === first.node(1).lines[0]);
+
+  // Narrower window: the reuse must not be taken.
+  const narrow = build(body, 14);
+  layout(narrow, 200, 600, first);
+  ok("a narrower window re-wraps, got " + String(narrow.node(1).lines.length),
+     narrow.node(1).lines.length > wrapped);
+
+  // Different text at the same width: the reuse must not be taken.
+  const other = build("Short.", 14);
+  layout(other, 400, 600, first);
+  eq("changed text is re-wrapped", other.node(1).lines.length, 1);
+  ok("changed text shows its own words", other.node(1).lines[0] === "Short.");
+
+  // Same text, larger font: the reuse must not be taken.
+  const bigger = build(body, 28);
+  layout(bigger, 400, 600, first);
+  ok("a larger font re-wraps, got " + String(bigger.node(1).lines.length),
+     bigger.node(1).lines.length > wrapped);
+}
+
+
+// ---- a pane that contains a scroll can shrink, so its footer stays put.
+// The pane itself does not clip, but the list inside it does, and that is what
+// has to give way when the content is taller than the window. Charging the pane
+// its whole content height instead pushes the composer off the bottom -- the
+// bug CSS makes people fix by hand with `min-height: 0`.
+function testScrollAbsorbsSoSiblingsSurvive(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+
+  const pane = makeBox(t, styled());
+  t.node(pane).style.grow = 1;
+
+  const header = makeBox(t, styled());
+  t.node(header).style.height = 40;
+
+  const list = t.create(TAG_SCROLL, styled());
+  t.node(list).style.grow = 1;
+  // Far taller than the window: this is what must absorb the overflow.
+  const tall = makeBox(t, styled());
+  t.node(tall).style.height = 5000;
+  t.append(list, tall);
+
+  const composer = makeBox(t, styled());
+  t.node(composer).style.height = 56;
+
+  t.append(pane, header);
+  t.append(pane, list);
+  t.append(pane, composer);
+
+  const status = makeBox(t, styled());
+  t.node(status).style.height = 20;
+  t.append(root, pane);
+  t.append(root, status);
+
+  layout(t, 400, 300);
+
+  eq("the header keeps its height", t.node(header).h, 40);
+  eq("the composer keeps its height", t.node(composer).h, 56);
+  eq("the status bar keeps its height", t.node(status).h, 20);
+  ok("the composer sits inside the window, bottom "
+     + String(t.node(composer).y + t.node(composer).h),
+     t.node(composer).y + t.node(composer).h <= 280);
+  ok("the status bar sits inside the window, bottom "
+     + String(t.node(status).y + t.node(status).h),
+     t.node(status).y + t.node(status).h <= 300);
+  ok("the list absorbed the overflow, height " + String(t.node(list).h),
+     t.node(list).h > 0 && t.node(list).h <= 300 - 40 - 56);
+}
+
 testRowChildWrapsAtFinalWidth();
+testWrapReuseAcrossFrames();
+testScrollAbsorbsSoSiblingsSurvive();
 testPaddingAndGap();
 testAlignCenter();
 testJustifyBetween();

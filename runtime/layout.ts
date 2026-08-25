@@ -25,7 +25,23 @@ import { lineHeight, width } from "./fonts.js";
 
 /** Split `text` into lines that each fit within `maxW`. Words are the break
  *  opportunity; a single word wider than the line is broken by character. */
+let wrapCalls = 0;
+let wrapChars = 0;
+let wrapLines = 0;
+let wrapMeasures = 0;
+
+/** Counters for the wrap pass: calls, characters in, lines out, font measures.
+ *  Wrapping dominates layout cost, and the numbers are not guessable. */
+export function wrapStats(which: number): number {
+  if (which === 0) return wrapCalls;
+  if (which === 1) return wrapChars;
+  if (which === 2) return wrapLines;
+  return wrapMeasures;
+}
+
 export function wrap(text: string, size: number, bold: boolean, maxW: number): string[] {
+  wrapCalls++;
+  wrapChars += text.length;
   const out: string[] = [];
   if (text.length === 0) return out;
   if (maxW <= 0) { out.push(text); return out; }
@@ -37,16 +53,19 @@ export function wrap(text: string, size: number, bold: boolean, maxW: number): s
     for (let i = 0; i < words.length; i++) {
       const word = words[i]!;
       const candidate = line.length === 0 ? word : line + " " + word;
+      wrapMeasures++;
       if (width(size, bold, candidate) <= maxW) {
         line = candidate;
         continue;
       }
       if (line.length > 0) { out.push(line); line = ""; }
+      wrapMeasures++;
       if (width(size, bold, word) <= maxW) { line = word; continue; }
       // Word alone overflows: break it by character.
       let chunk = "";
       for (let c = 0; c < word.length; c++) {
         const next = chunk + word.charAt(c);
+        wrapMeasures++;
         if (width(size, bold, next) > maxW && chunk.length > 0) {
           out.push(chunk);
           chunk = word.charAt(c);
@@ -58,7 +77,56 @@ export function wrap(text: string, size: number, bold: boolean, maxW: number): s
     }
     out.push(line);
   }
+  wrapLines += out.length;
   return out;
+}
+
+// The tree from the previous frame, consulted for wrapped text.
+//
+// Wrapping is by far the most expensive thing layout does: it measures a
+// growing candidate string once per word, through the font, and the app that
+// prompted this holds a thread of chat messages nearly a megabyte long. Almost
+// none of that text changes between frames -- a click on a sidebar row leaves
+// every message exactly as it was -- so re-wrapping all of it on every render
+// was costing hundreds of megabytes of churn for no change in the result.
+//
+// The trees are built by the same render function in the same order, so a node
+// usually lands at the same id it had last frame. That is a hint, not a
+// promise: the reuse is only taken when the tag, the text, the font and the
+// wrap width all match, which makes a mismatched id merely a miss.
+let prev: Tree | null = null;
+
+function reuseText(n: Node, id: number, innerAvailW: number): boolean {
+  if (prev === null) return false;
+  const p = prev;
+  if (id >= p.nodes.length) return false;
+  const o = p.nodes[id]!;
+  if (o.tag !== n.tag || o.text !== n.text) return false;
+  if (o.style.fontSize !== n.style.fontSize || o.style.bold !== n.style.bold) return false;
+  let lines: string[] = o.lines;
+  let cw = o.contentW;
+  let ch = o.contentH;
+  if (o.wrapW !== innerAvailW) {
+    if (o.altW !== innerAvailW) return false;
+    lines = o.altLines; cw = o.altContentW; ch = o.altContentH;
+  }
+  adopt(n, innerAvailW, lines, cw, ch);
+  return true;
+}
+
+/** Take a measurement, keeping whatever this node held before as the alternate
+ *  so a second measurement at a different width does not discard the first. */
+function adopt(n: Node, w: number, lines: string[], cw: number, ch: number): void {
+  if (n.wrapW >= 0 && n.wrapW !== w) {
+    n.altW = n.wrapW;
+    n.altLines = n.lines;
+    n.altContentW = n.contentW;
+    n.altContentH = n.contentH;
+  }
+  n.wrapW = w;
+  n.lines = lines;
+  n.contentW = cw;
+  n.contentH = ch;
 }
 
 /** Bottom-up pass. `availW` is the width the node may occupy, used for wrapping. */
@@ -69,23 +137,15 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   const innerAvailH = (s.height === AUTO ? availH : s.height) - s.padTop - s.padBottom;
 
   if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON || n.tag === TAG_INPUT) {
-    n.lines = wrap(n.text, s.fontSize, s.bold, innerAvailW);
+    if (reuseText(n, id, innerAvailW)) return;
+    const fresh = wrap(n.text, s.fontSize, s.bold, innerAvailW);
     let widest = 0;
-    for (let i = 0; i < n.lines.length; i++) {
-      const w = width(s.fontSize, s.bold, n.lines[i]!);
+    for (let i = 0; i < fresh.length; i++) {
+      const w = width(s.fontSize, s.bold, fresh[i]!);
       if (w > widest) widest = w;
     }
-    // min-content: what the widest line would be if every break were taken.
-    const tight = wrap(n.text, s.fontSize, s.bold, 1);
-    let narrowest = 0;
-    for (let i = 0; i < tight.length; i++) {
-      const w = width(s.fontSize, s.bold, tight[i]!);
-      if (w > narrowest) narrowest = w;
-    }
     const lh = lineHeight(s.fontSize, s.bold);
-    n.minContentW = narrowest;
-    n.contentW = widest;
-    n.contentH = lh * (n.lines.length === 0 ? 1 : n.lines.length);
+    adopt(n, innerAvailW, fresh, widest, lh * (fresh.length === 0 ? 1 : fresh.length));
     return;
   }
 
@@ -94,15 +154,12 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
     // height given therefore takes the picture's own dimensions, and `fit`
     // only starts mattering once a size is imposed on it.
     n.contentW = n.imgW;
-    n.minContentW = n.imgW;
     n.contentH = n.imgH;
     return;
   }
 
   let mainSum = 0;
   let crossMax = 0;
-  let minMain = 0;
-  let minCross = 0;
   let inFlow = 0;
   const kids = n.children;
   for (let i = 0; i < kids.length; i++) {
@@ -116,28 +173,110 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
     inFlow++;
     const kw = ks.width === AUTO ? kn.contentW + ks.padLeft + ks.padRight : ks.width;
     const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
-    // A declared width is not shrinkable, so it is its own minimum.
-    const kmin = ks.width === AUTO ? kn.minContentW + ks.padLeft + ks.padRight : ks.width;
     if (s.direction === DIR_ROW) {
       mainSum += kw;
-      minMain += kmin;
       if (kh > crossMax) crossMax = kh;
     } else {
       mainSum += kh;
       if (kw > crossMax) crossMax = kw;
-      if (kmin > minCross) minCross = kmin;
     }
   }
-  if (inFlow > 1) {
-    mainSum += s.gap * (inFlow - 1);
-    if (s.direction === DIR_ROW) minMain += s.gap * (inFlow - 1);
-  }
+  if (inFlow > 1) mainSum += s.gap * (inFlow - 1);
 
   if (s.direction === DIR_ROW) {
-    n.contentW = mainSum; n.contentH = crossMax; n.minContentW = minMain;
+    n.contentW = mainSum; n.contentH = crossMax;
   } else {
-    n.contentW = crossMax; n.contentH = mainSum; n.minContentW = minCross;
+    n.contentW = crossMax; n.contentH = mainSum;
   }
+}
+
+/** The narrowest this subtree can be without its text overflowing: CSS's
+ *  min-content, and the floor a flex item may shrink to.
+ *
+ *  It is computed here rather than in `measure` because it is expensive and
+ *  almost never needed. Finding it means measuring every unbreakable run in
+ *  every string, and a thread of chat messages holds hundreds of thousands of
+ *  them; doing that on every measure pass cost this window four seconds and
+ *  half a gigabyte. Only the shrink path asks, and only when children actually
+ *  overflow their row, which for a layout built from `grow` never happens. */
+export function minContentW(t: Tree, id: number): number {
+  const n = t.node(id);
+  const s = n.style;
+
+  if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON || n.tag === TAG_INPUT) {
+    // The widest run with no break opportunity inside it. Scanning for the runs
+    // directly avoids materialising a wrap at width 1, which would allocate one
+    // string per word and keep them all alive at once.
+    let narrowest = 0;
+    let start = 0;
+    const text = n.text;
+    for (let i = 0; i <= text.length; i++) {
+      const c = i < text.length ? text.charAt(i) : " ";
+      if (c !== " " && c !== "\n" && c !== "\t") continue;
+      if (i > start) {
+        const w = width(s.fontSize, s.bold, text.substring(start, i));
+        if (w > narrowest) narrowest = w;
+      }
+      start = i + 1;
+    }
+    return narrowest;
+  }
+
+  if (n.tag === TAG_IMAGE) return n.imgW;
+
+  let minMain = 0;
+  let minCross = 0;
+  let inFlow = 0;
+  const kids2 = n.children;
+  for (let i = 0; i < kids2.length; i++) {
+    const kn = t.node(kids2[i]!);
+    const ks = kn.style;
+    if (ks.position === POS_ABSOLUTE) continue;
+    inFlow++;
+    // A declared width is not shrinkable, so it is its own minimum.
+    const kmin = ks.width === AUTO
+      ? minContentW(t, kids2[i]!) + ks.padLeft + ks.padRight
+      : ks.width;
+    if (s.direction === DIR_ROW) minMain += kmin;
+    else if (kmin > minCross) minCross = kmin;
+  }
+  if (s.direction === DIR_ROW) {
+    if (inFlow > 1) minMain += s.gap * (inFlow - 1);
+    return minMain;
+  }
+  return minCross;
+}
+
+/** The shortest this subtree can be without hiding anything that cannot scroll.
+ *
+ *  A clipping box counts as nothing: it is a viewport, and shrinking it is what
+ *  gives it something to scroll. Everything else contributes what it measured,
+ *  so a header and a toolbar keep their height while the list between them
+ *  gives way. Like `minContentW`, this is only asked for on the shrink path. */
+export function minContentH(t: Tree, id: number): number {
+  const n = t.node(id);
+  const s = n.style;
+  if (n.tag === TAG_SCROLL || s.clip) return 0;
+  if (s.height !== AUTO) return s.height;
+  if (n.children.length === 0) return n.contentH;
+
+  let sum = 0;
+  let max = 0;
+  let inFlow = 0;
+  for (let i = 0; i < n.children.length; i++) {
+    const kid = n.children[i]!;
+    const ks = t.node(kid).style;
+    if (ks.position === POS_ABSOLUTE) continue;
+    inFlow++;
+    const km = ks.height === AUTO
+      ? minContentH(t, kid) + ks.padTop + ks.padBottom
+      : ks.height;
+    sum += km;
+    if (km > max) max = km;
+  }
+  if (s.direction === DIR_ROW) return max;
+  if (inFlow > 1) sum += s.gap * (inFlow - 1);
+  return sum;
 }
 
 /** Top-down pass. Assigns the final rect of every node in the subtree. */
@@ -202,10 +341,15 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
       const clips = kn.tag === TAG_SCROLL || ks.clip;
       const fixed = row ? ks.width : ks.height;
       // Along a row the floor is min-content: text is allowed to re-wrap
-      // narrower rather than force the row to overflow. Along a column there is
-      // no equivalent -- height is already the consequence of a chosen width.
-      const content = row ? kn.minContentW + ks.padLeft + ks.padRight
-                          : kn.contentH + ks.padTop + ks.padBottom;
+      // narrower rather than force the row to overflow. Along a column the
+      // floor is the height of the parts that cannot give way, which is not the
+      // same as the whole content height: a pane holding a header, a scrolling
+      // list and a composer must be able to shrink, because the list inside it
+      // can. Using the content height instead is the mistake CSS makes people
+      // fix by hand with `min-height: 0`, and here it pushed the composer off
+      // the bottom of the window whenever a thread was long enough.
+      const content = row ? minContentW(t, kids[i]!) + ks.padLeft + ks.padRight
+                          : minContentH(t, kids[i]!) + ks.padTop + ks.padBottom;
       let min = declared;
       if (clips) {
         // A clipping box is allowed to shrink to nothing: that is what makes it
@@ -365,8 +509,10 @@ function placeAbsolute(t: Tree, n: Node, innerX: number, innerY: number,
   }
 }
 
-export function layout(t: Tree, w: number, h: number): void {
+export function layout(t: Tree, w: number, h: number, previous: Tree | null = null): void {
   if (t.root < 0) return;
+  prev = previous;
   measure(t, t.root, w, h);
   arrange(t, t.root, 0, 0, w, h);
+  prev = null;
 }
