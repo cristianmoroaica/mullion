@@ -64,6 +64,8 @@ declare function muMediaPoll(m: number): number;
 declare function muMediaState(m: number): number;
 declare function muMediaPlay(m: number): number;
 declare function muMediaPause(m: number): number;
+declare function muMediaRateX1000(m: number): number;
+declare function muMediaSetRate(m: number, rateX1000: number): number;
 declare function muMediaSeek(m: number, ms: number): number;
 declare function muMediaDurationMs(m: number): number;
 declare function muMediaTimeMs(m: number): number;
@@ -268,6 +270,14 @@ export function mediaPoll(m: number): boolean { return check(muMediaPoll(m), "me
 export function mediaState(m: number): number { return muMediaState(m); }
 export function mediaPlay(m: number): number { return muMediaPlay(m); }
 export function mediaPause(m: number): number { return muMediaPause(m); }
+/** Playback rate as a fixed-point scalar; 1000 is normal speed. */
+export function mediaRateX1000(m: number): number {
+  return check(muMediaRateX1000(m), "media rate");
+}
+/** Set playback rate from 250 (0.25x) through 4000 (4x). */
+export function mediaSetRate(m: number, rateX1000: number): number {
+  return muMediaSetRate(m, rateX1000);
+}
 /** Absolute, frame-exact; ERR_ARG before the file's streams are known. */
 export function mediaSeek(m: number, ms: number): number { return muMediaSeek(m, ms); }
 export function mediaDurationMs(m: number): number { return check(muMediaDurationMs(m), "media duration"); }

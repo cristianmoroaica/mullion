@@ -291,8 +291,10 @@ for probing a file before deciding what to render.
 
 `runtime/media` plays a local audio or video file: `open(path)` gives a
 `Player` with `play()`, `pause()`, `seek(seconds)`, `duration()`,
-`currentTime()`, `state()` (loading, paused, playing, ended, failed),
-`onReady`, `onEnded`, `onError` and `dispose()`. A `<video player={p}>`
+`currentTime()`, `rate()`, `setRate(rate)`, `state()` (loading, paused,
+playing, ended, failed), `onReady`, `onEnded`, `onError` and `dispose()`.
+Playback rate is adjustable from 0.25x through 4x and remains in effect across
+pause, seek and replay. A `<video player={p}>`
 element draws the picture, laid out like an image -- the frame's own size
 unless one is imposed, then `fit: contain | cover | fill`. An audio file plays
 with no element at all, and a `<video>` bound to one paints only its

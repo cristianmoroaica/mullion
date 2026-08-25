@@ -9,7 +9,8 @@ import { init, quit, windowCreate, windowDestroy, clear, capture, nowMs, pumpEve
 import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
   mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
-  mediaPause, mediaPlay, mediaPoll, mediaSeek, mediaSeeking, mediaState, mediaTimeMs, mediaWidth
+  mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaState, mediaTimeMs, mediaWidth
 } from "../../runtime/native.js";
 
 let passed = 0;
@@ -113,10 +114,19 @@ ok("audio has no picture", mediaWidth(tone) === 0 && mediaHeight(tone) === 0 && 
    String(mediaWidth(tone)) + "x" + String(mediaHeight(tone)));
 ok("audio duration is the file's", near(mediaDurationMs(tone), 1500, 80), String(mediaDurationMs(tone)));
 ok("drawing an audio player draws nothing and is fine", mediaDraw(win, tone, 0, 0, 64, 48, 0, 0, 0, 0, 255) === 0, "");
+ok("the default playback rate is 1x", mediaRateX1000(tone) === 1000, String(mediaRateX1000(tone)));
+ok("rates below the public range are refused", mediaSetRate(tone, 249) === ERR_ARG, "");
+ok("rates above the public range are refused", mediaSetRate(tone, 4001) === ERR_ARG, "");
+ok("2x playback is accepted", mediaSetRate(tone, 2000) === 0 && mediaRateX1000(tone) === 2000,
+   String(mediaRateX1000(tone)));
+const toneStarted = nowMs();
 mediaPlay(tone);
 ok("audio plays to the end", until(tone, () => mediaState(tone) === MEDIA_ENDED, 5000),
    "state " + String(mediaState(tone)) + " at " + String(mediaTimeMs(tone)));
+ok("2x advances the clock faster", nowMs() - toneStarted < 1300,
+   String(nowMs() - toneStarted) + "ms");
 mediaClose(tone);
+ok("setting rate on a closed handle is stale", mediaSetRate(tone, 1000) === ERR_HANDLE, "");
 const mp3 = mediaOpen(win, at("tone.mp3"));
 ok("mp3 loads", until(mp3, () => mediaState(mp3) === MEDIA_PAUSED, 5000), mediaError(mp3));
 ok("mp3 duration is the file's", near(mediaDurationMs(mp3), 1500, 120), String(mediaDurationMs(mp3)));

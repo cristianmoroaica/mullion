@@ -425,6 +425,8 @@
     { "name": "muMediaState", "symbol": "mu_media_state", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaPlay", "symbol": "mu_media_play", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaPause", "symbol": "mu_media_pause", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaRateX1000", "symbol": "mu_media_rate_x1000", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaSetRate", "symbol": "mu_media_set_rate", "params": ["i32", "i32"], "returns": "i32" },
     { "name": "muMediaSeek", "symbol": "mu_media_seek", "params": ["i32", "i32"], "returns": "i32" },
     { "name": "muMediaDurationMs", "symbol": "mu_media_duration_ms", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaTimeMs", "symbol": "mu_media_time_ms", "params": ["i32"], "returns": "i32" },

@@ -1183,6 +1183,27 @@ int mu_media_pause(int media) {
   return mpv_set_property_string(m->h, "pause", "yes") < 0 ? MU_ERR_PLATFORM : MU_OK;
 }
 
+// Playback speed, as a fixed-point scalar for the integer-only FFI. Keep the
+// public range useful for speech and media controls without exposing libmpv's
+// pathological extremes.
+int mu_media_rate_x1000(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  double rate = 1.0;
+  if (mpv_get_property(m->h, "speed", MPV_FORMAT_DOUBLE, &rate) < 0)
+    return MU_ERR_PLATFORM;
+  return (int)(rate * 1000.0 + 0.5);
+}
+
+int mu_media_set_rate(int media, int rate_x1000) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (m->failed || rate_x1000 < 250 || rate_x1000 > 4000) return MU_ERR_ARG;
+  double rate = (double)rate_x1000 / 1000.0;
+  return mpv_set_property(m->h, "speed", MPV_FORMAT_DOUBLE, &rate) < 0
+           ? MU_ERR_PLATFORM : MU_OK;
+}
+
 // Absolute, frame-exact. Refused until the streams are known, because mpv
 // has nothing to seek in yet and would refuse it too.
 int mu_media_seek(int media, int ms) {

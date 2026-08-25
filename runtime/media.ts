@@ -12,7 +12,8 @@
 import {
   MEDIA_ENDED, MEDIA_FAILED, MEDIA_LOADING, MEDIA_PAUSED, MEDIA_PLAYING,
   errorName, mediaClose, mediaDurationMs, mediaError, mediaHeight, mediaOpen, mediaPause,
-  mediaPlay, mediaPoll, mediaSeek, mediaSeeking, mediaState, mediaTimeMs, mediaWidth
+  mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaState, mediaTimeMs, mediaWidth
 } from "./native.js";
 
 /** The file's streams are not known yet. */
@@ -44,6 +45,7 @@ export class Player {
   last: number = LOADING;
   lastTimeMs: number = 0;
   wantPlay: boolean = false;
+  wantedRate: number = 1;
   failure: string = "";
   closed: boolean = false;
 
@@ -68,6 +70,8 @@ export class Player {
   /** Seconds; 0 until ready, and for streams that do not say. */
   duration(): number { return this.handle > 0 ? mediaDurationMs(this.handle) / 1000 : 0; }
   currentTime(): number { return this.handle > 0 ? mediaTimeMs(this.handle) / 1000 : 0; }
+  /** Playback rate. The supported range is 0.25x through 4x. */
+  rate(): number { return this.handle > 0 ? mediaRateX1000(this.handle) / 1000 : this.wantedRate; }
   /** Frame size in pixels; 0 by 0 for audio, and until ready. */
   width(): number { return this.handle > 0 ? mediaWidth(this.handle) : 0; }
   height(): number { return this.handle > 0 ? mediaHeight(this.handle) : 0; }
@@ -86,6 +90,12 @@ export class Player {
   pause(): void {
     this.wantPlay = false;
     if (this.handle > 0) mediaPause(this.handle);
+  }
+  /** Change playback rate. Values outside 0.25x through 4x are ignored. */
+  setRate(rate: number): void {
+    if (this.closed || this.failure.length > 0 || rate < 0.25 || rate > 4) return;
+    this.wantedRate = rate;
+    if (this.handle > 0) mediaSetRate(this.handle, Math.round(rate * 1000));
   }
   /** Absolute, in seconds, clamped to the file. Ignored until ready. */
   seek(seconds: number): void {
@@ -117,6 +127,7 @@ function tryOpen(p: Player): void {
   const h = mediaOpen(mediaWindow, p.path);
   if (h > 0) {
     p.handle = h;
+    if (p.wantedRate !== 1) mediaSetRate(h, Math.round(p.wantedRate * 1000));
     if (p.wantPlay) { p.wantPlay = false; mediaPlay(h); }
   } else {
     p.failure = errorName(h);
