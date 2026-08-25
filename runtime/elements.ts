@@ -12,7 +12,7 @@ import {
   POS_ABSOLUTE, POS_STATIC,
   Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree
 } from "./dom.js";
-import { imageLoad, imageHeight, imageWidth } from "./native.js";
+import { errorName, imageTry, imageHeight, imageWidth } from "./native.js";
 
 let current: Tree = new Tree();
 
@@ -94,7 +94,49 @@ const imgPaths: string[] = [];
 const imgHandles: number[] = [];
 const imgW: number[] = [];
 const imgH: number[] = [];
+const imgErr: string[] = [];
 let imgWindow = 0;
+
+/** What became of a `src`: decoded with a size, or failed with a reason. A
+ *  path not yet seen by any <image> is neither -- `ready` false and `error`
+ *  empty. */
+export class ImageStatus {
+  ready: boolean = false;
+  width: number = 0;
+  height: number = 0;
+  error: string = "";
+}
+
+export function imageStatus(src: string): ImageStatus {
+  const st = new ImageStatus();
+  for (let i = 0; i < imgPaths.length; i++) {
+    if (imgPaths[i] !== src) continue;
+    st.ready = imgHandles[i]! > 0;
+    st.width = imgW[i]!;
+    st.height = imgH[i]!;
+    st.error = imgErr[i]!;
+  }
+  return st;
+}
+
+class ImageError {
+  fn: (reason: string) => void;
+  reason: string;
+  constructor(fn: (reason: string) => void, reason: string) { this.fn = fn; this.reason = reason; }
+}
+
+// Handlers fire after the render they were declared in, not during it: an
+// onError that sets state is then a plain state change the next frame paints,
+// rather than a mutation halfway through building the tree.
+const imgErrors: ImageError[] = [];
+
+/** Deliver failed-load handlers queued by this render. Returns whether any ran. */
+export function flushImageErrors(): boolean {
+  if (imgErrors.length === 0) return false;
+  const batch = imgErrors.splice(0, imgErrors.length);
+  for (let i = 0; i < batch.length; i++) batch[i]!.fn(batch[i]!.reason);
+  return true;
+}
 
 /** The window images are uploaded to. Textures belong to a renderer, so a
  *  second window has to re-upload; the cache is keyed to one window and reset
@@ -106,12 +148,19 @@ export function useImageWindow(win: number): void {
   imgHandles.splice(0, imgHandles.length);
   imgW.splice(0, imgW.length);
   imgH.splice(0, imgH.length);
+  imgErr.splice(0, imgErr.length);
 }
 
 /** `src` is a filesystem path. A failed decode yields a box that lays out at
  *  its declared size and paints nothing, so one broken avatar cannot take the
- *  window down mid-frame. */
+ *  window down mid-frame; `imageStatus(src)` says why, and `<image onError>`
+ *  hears about it once, after the render that first tried. */
 export function image(style: Style, key: string, src: string): number {
+  return imageOnError(style, key, src, null);
+}
+
+export function imageOnError(style: Style, key: string, src: string,
+                             onError: ((reason: string) => void) | null): number {
   const t = current;
   const id = t.create(TAG_IMAGE, style);
   const n = t.node(id);
@@ -120,20 +169,23 @@ export function image(style: Style, key: string, src: string): number {
   let found = -1;
   for (let i = 0; i < imgPaths.length; i++) if (imgPaths[i] === src) found = i;
   if (found < 0 && src.length > 0 && imgWindow > 0) {
-    let handle = -1;
+    let handle = imageTry(imgWindow, src);
     let w = 0;
     let h = 0;
-    try {
-      handle = imageLoad(imgWindow, src);
+    let err = "";
+    if (handle > 0) {
       w = imageWidth(handle);
       h = imageHeight(handle);
-    } catch (e) {
+    } else {
+      err = errorName(handle);
       handle = -1;
+      if (onError !== null) imgErrors.push(new ImageError(onError, err));
     }
     imgPaths.push(src);
     imgHandles.push(handle);
     imgW.push(w);
     imgH.push(h);
+    imgErr.push(err);
     found = imgPaths.length - 1;
   }
   if (found >= 0) {

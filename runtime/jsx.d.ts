@@ -125,8 +125,14 @@ interface SpacerProps {
  *  decides how the picture fills it. A `src` that fails to decode lays out
  *  normally and paints nothing. */
 interface ImageProps extends BaseProps {
-  /** Filesystem path. */
+  /** Filesystem path. PNG, JPEG, GIF and WebP; an animation shows its first
+   *  frame. */
   src: string;
+  /** Called once, after the render that first tried this `src`, if it could
+   *  not be shown: unreadable, not an image this build decodes or a damaged
+   *  one, or too large. The element still lays out; set state here to put a
+   *  placeholder in its place. */
+  onError?: (reason: string) => void;
 }
 
 declare namespace JSX {

@@ -69,6 +69,9 @@ export const ERR_HANDLE = -2;
 export const ERR_FULL = -3;
 export const ERR_PLATFORM = -4;
 export const ERR_ARG = -5;
+export const ERR_IO = -6;
+export const ERR_DECODE = -7;
+export const ERR_LIMIT = -8;
 
 export function errorName(code: number): string {
   if (code === ERR_INIT) return "not initialised";
@@ -76,6 +79,9 @@ export function errorName(code: number): string {
   if (code === ERR_FULL) return "handle table full";
   if (code === ERR_PLATFORM) return "platform call failed";
   if (code === ERR_ARG) return "bad argument";
+  if (code === ERR_IO) return "file could not be read";
+  if (code === ERR_DECODE) return "not an image this build decodes, or a damaged one";
+  if (code === ERR_LIMIT) return "image too large to decode";
   return "error " + String(code);
 }
 
@@ -194,6 +200,10 @@ export function capture(win: number, path: string): void { check(muCapture(win, 
 export function imageLoad(win: number, path: string): number {
   return check(muImageLoad(win, path), "image load '" + path + "'");
 }
+/** The same load without the throw: a handle, or the negative code saying
+ *  why not (ERR_IO unreadable, ERR_DECODE undecodable, ERR_LIMIT too large).
+ *  For callers that want to fall back in place rather than abort. */
+export function imageTry(win: number, path: string): number { return muImageLoad(win, path); }
 export function imageDecode(win: number, bytes: Uint8Array): number {
   return check(muImageDecode(win, bytes), "image decode");
 }

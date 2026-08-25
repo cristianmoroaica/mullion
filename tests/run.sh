@@ -28,6 +28,10 @@ if SDL_VIDEODRIVER=offscreen MULLION_DIALOG_TEST=1 ./out/files; then :; else sta
 ./tests/files.sh || status=1
 
 echo
+echo "images"
+./tests/images.sh || status=1
+
+echo
 ./tests/net.sh || status=1
 
 echo

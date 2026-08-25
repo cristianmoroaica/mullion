@@ -598,6 +598,8 @@
     "SDL3_ttf",
     "ssl",
     "crypto",
-    "dbus-1"
+    "dbus-1",
+    "webp",
+    "webpdemux"
   ]
 }

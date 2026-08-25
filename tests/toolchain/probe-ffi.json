@@ -6,5 +6,5 @@
     { "name": "muQuit", "symbol": "mu_quit", "params": [], "returns": "i32" }
   ],
   "libraries": ["../../native/libmullion.a"],
-  "system_libraries": ["SDL3", "SDL3_ttf", "dbus-1"]
+  "system_libraries": ["SDL3", "SDL3_ttf", "dbus-1", "webp", "webpdemux"]
 }

@@ -15,14 +15,18 @@
 #include <string.h>
 #include <stdlib.h>
 #include <dbus/dbus.h>
+#include <webp/decode.h>
+#include <webp/demux.h>
 #include <fcntl.h>
 #include <unistd.h>
 
-// Only the two formats a desktop UI actually ships. Excluding the rest keeps
-// the decoder out of the binary rather than merely unreferenced.
+// Only the formats a desktop UI actually ships: PNG, JPEG and GIF here, WebP
+// through libwebp. Excluding the rest keeps those decoders out of the binary
+// rather than merely unreferenced.
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_GIF
 #define STBI_NO_STDIO
 #define STBI_NO_LINEAR
 #define STBI_NO_HDR
@@ -33,6 +37,12 @@
 #define MU_MAX_FONT   32
 #define MU_MAX_IMAGE  256
 #define MU_MAX_DIALOG 8
+// Decoded RGBA is w*h*4 bytes on the heap and again on the GPU, and the header
+// is trusted for the size before a byte is decoded. A side beyond what a
+// texture can hold, or a sheet past 32 megapixels (128 MiB of RGBA), is refused
+// from the header alone; a damaged file cannot make the app allocate first.
+#define MU_IMAGE_MAX_SIDE   16384
+#define MU_IMAGE_MAX_PIXELS (32u << 20)
 #define MU_MAX_FILTER 16
 #define MU_TEXT_CACHE 512
 // A slot count alone does not bound the cache: an entry holds a texture sized
@@ -51,7 +61,10 @@ enum {
   MU_ERR_HANDLE   = -2,
   MU_ERR_FULL     = -3,
   MU_ERR_PLATFORM = -4,
-  MU_ERR_ARG      = -5
+  MU_ERR_ARG      = -5,
+  MU_ERR_IO       = -6,   // the file could not be read
+  MU_ERR_DECODE   = -7,   // not an image this build decodes, or a damaged one
+  MU_ERR_LIMIT    = -8    // an image larger than the decoder will allocate for
 };
 
 enum {
@@ -508,6 +521,99 @@ static int image_adopt(MuWin *ws, int win, unsigned char *px, int w, int h) {
   return MU_ERR_FULL;
 }
 
+static int image_fits(int w, int h) {
+  return w > 0 && h > 0 && w <= MU_IMAGE_MAX_SIDE && h <= MU_IMAGE_MAX_SIDE &&
+         (size_t)w * (size_t)h <= (size_t)MU_IMAGE_MAX_PIXELS;
+}
+
+// The size a PNG, GIF or JPEG header claims, read without a decoder. stb_image
+// has its own ceiling and reports crossing it as a corrupt file; reading the
+// header here is what lets "too large" be told apart from "damaged" and lets
+// the bound apply before any decoder state exists.
+static int header_size(const uint8_t *b, size_t len, int *w, int *h) {
+  if (len >= 24 && memcmp(b, "\x89PNG\r\n\x1a\n", 8) == 0 && memcmp(b + 12, "IHDR", 4) == 0) {
+    *w = (int)(((uint32_t)b[16] << 24) | ((uint32_t)b[17] << 16) | ((uint32_t)b[18] << 8) | b[19]);
+    *h = (int)(((uint32_t)b[20] << 24) | ((uint32_t)b[21] << 16) | ((uint32_t)b[22] << 8) | b[23]);
+    return 1;
+  }
+  if (len >= 10 && (memcmp(b, "GIF87a", 6) == 0 || memcmp(b, "GIF89a", 6) == 0)) {
+    *w = b[6] | (b[7] << 8);
+    *h = b[8] | (b[9] << 8);
+    return 1;
+  }
+  if (len >= 4 && b[0] == 0xFF && b[1] == 0xD8) {
+    // Walk the segments to the first start-of-frame; its payload carries the
+    // height then the width.
+    size_t i = 2;
+    while (i + 4 <= len && b[i] == 0xFF) {
+      uint8_t m = b[i + 1];
+      if (m == 0xFF) { i++; continue; }
+      if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) { i += 2; continue; }
+      size_t seg = ((size_t)b[i + 2] << 8) | b[i + 3];
+      if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+        if (i + 9 > len) return 0;
+        *h = (b[i + 5] << 8) | b[i + 6];
+        *w = (b[i + 7] << 8) | b[i + 8];
+        return 1;
+      }
+      if (m == 0xD9 || m == 0xDA) return 0;
+      i += 2 + seg;
+    }
+  }
+  return 0;
+}
+
+// One decoder front door for every format. WebP is recognised by its RIFF
+// header and goes to libwebp -- an animation yields its first frame on the
+// full canvas -- everything else goes to stb_image, which reads PNG, JPEG and
+// the first frame of a GIF. Content decides, not the extension: a PNG named
+// .gif decodes as a PNG. Pixels come back RGBA in a buffer for free(3).
+static int image_decode(const uint8_t *bytes, size_t len, unsigned char **out, int *w, int *h) {
+  if (len > 0x7fffffff) return MU_ERR_LIMIT;
+  if (len >= 12 && memcmp(bytes, "RIFF", 4) == 0 && memcmp(bytes + 8, "WEBP", 4) == 0) {
+    WebPBitstreamFeatures f;
+    if (WebPGetFeatures(bytes, len, &f) != VP8_STATUS_OK) return MU_ERR_DECODE;
+    if (!image_fits(f.width, f.height)) return MU_ERR_LIMIT;
+    if (!f.has_animation) {
+      size_t size = (size_t)f.width * (size_t)f.height * 4u;
+      unsigned char *px = malloc(size);
+      if (!px) return MU_ERR_PLATFORM;
+      if (!WebPDecodeRGBAInto(bytes, len, px, size, f.width * 4)) { free(px); return MU_ERR_DECODE; }
+      *out = px; *w = f.width; *h = f.height;
+      return MU_OK;
+    }
+    WebPAnimDecoderOptions o;
+    WebPAnimDecoderOptionsInit(&o);
+    o.color_mode = MODE_RGBA;
+    WebPData d = { bytes, len };
+    WebPAnimDecoder *dec = WebPAnimDecoderNew(&d, &o);
+    if (!dec) return MU_ERR_DECODE;
+    WebPAnimInfo info;
+    uint8_t *frame = NULL;
+    int ts = 0;
+    if (!WebPAnimDecoderGetInfo(dec, &info) || !image_fits((int)info.canvas_width, (int)info.canvas_height)) {
+      WebPAnimDecoderDelete(dec);
+      return MU_ERR_LIMIT;
+    }
+    if (!WebPAnimDecoderGetNext(dec, &frame, &ts) || !frame) { WebPAnimDecoderDelete(dec); return MU_ERR_DECODE; }
+    size_t size = (size_t)info.canvas_width * (size_t)info.canvas_height * 4u;
+    unsigned char *px = malloc(size);
+    if (!px) { WebPAnimDecoderDelete(dec); return MU_ERR_PLATFORM; }
+    memcpy(px, frame, size);
+    WebPAnimDecoderDelete(dec);
+    *out = px; *w = (int)info.canvas_width; *h = (int)info.canvas_height;
+    return MU_OK;
+  }
+  int cw = 0, ch = 0, comp = 0;
+  if (header_size(bytes, len, &cw, &ch) && !image_fits(cw, ch)) return MU_ERR_LIMIT;
+  if (!stbi_info_from_memory((const stbi_uc *)bytes, (int)len, &cw, &ch, &comp)) return MU_ERR_DECODE;
+  if (!image_fits(cw, ch)) return MU_ERR_LIMIT;
+  unsigned char *px = stbi_load_from_memory((const stbi_uc *)bytes, (int)len, w, h, &comp, 4);
+  if (!px) return MU_ERR_DECODE;
+  *out = px;
+  return MU_OK;
+}
+
 // Decoded on the script thread and uploaded immediately: an image handle is
 // only ever used for drawing, so there is nothing to gain from keeping the
 // pixels around after the upload.
@@ -520,11 +626,12 @@ int mu_image_load(int win, const uint8_t *path, size_t len) {
 
   size_t size = 0;
   void *data = SDL_LoadFile(buf, &size);
-  if (!data) return MU_ERR_ARG;
-  int w = 0, h = 0, comp = 0;
-  unsigned char *px = stbi_load_from_memory((const stbi_uc *)data, (int)size, &w, &h, &comp, 4);
+  if (!data) return MU_ERR_IO;
+  int w = 0, h = 0;
+  unsigned char *px = NULL;
+  int rc = image_decode(data, size, &px, &w, &h);
   SDL_free(data);
-  if (!px) return MU_ERR_ARG;
+  if (rc != MU_OK) return rc;
   return image_adopt(ws, win, px, w, h);
 }
 
@@ -533,9 +640,10 @@ int mu_image_load(int win, const uint8_t *path, size_t len) {
 int mu_image_decode(int win, const uint8_t *bytes, size_t len) {
   MuWin *ws = win_of(win);
   if (!ws) return MU_ERR_HANDLE;
-  int w = 0, h = 0, comp = 0;
-  unsigned char *px = stbi_load_from_memory((const stbi_uc *)bytes, (int)len, &w, &h, &comp, 4);
-  if (!px) return MU_ERR_ARG;
+  int w = 0, h = 0;
+  unsigned char *px = NULL;
+  int rc = image_decode(bytes, len, &px, &w, &h);
+  if (rc != MU_OK) return rc;
   return image_adopt(ws, win, px, w, h);
 }
 

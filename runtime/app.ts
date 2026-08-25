@@ -18,7 +18,7 @@ import {
   wheel
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
-import { begin, useImageWindow } from "./elements.js";
+import { begin, flushImageErrors, useImageWindow } from "./elements.js";
 import { layout, wrapStats } from "./layout.js";
 import {
   EV_DROP_BEGIN,
@@ -194,6 +194,9 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
   if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
   w.needsRedraw = false;
+  // An image that failed to load this frame tells its handler now, and the
+  // fallback that handler chooses is painted next frame.
+  if (flushImageErrors()) w.needsRedraw = true;
   stats.frames++;
   stats.lastFrameMs = ticks() - started;
   stats.cacheHits = cacheHits();

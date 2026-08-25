@@ -235,6 +235,28 @@ newline-separated paths (none to cancel), `pickfail:` with a reason, and
 queue, so what is under test is the path a real answer takes. `tests/files`
 covers the native boundary; `tests/files.sh` drives `apps/attach`.
 
+## Images
+
+`<image src>` reads PNG, JPEG, GIF and WebP; content decides, not the
+extension. An animated GIF or WebP shows its first frame on the full canvas —
+playback is not attempted, and is not planned before there is a frame clock
+to drive it. WebP goes through libwebp; everything else through stb_image.
+
+Sizes are bounded from the header before a byte is decoded: a side beyond
+16384 pixels, or more than 32 megapixels (128 MiB of RGBA), is refused
+without allocating, so a damaged or hostile file cannot make the app allocate
+first. Decoded pixels live once on the heap during upload and then only on the
+GPU.
+
+A `src` that cannot be shown does not take the app down. The element lays out
+at its declared size and paints nothing; `imageStatus(src)` says whether it
+decoded, at what size, or why not — unreadable, not an image this build
+decodes or a damaged one, too large — and `<image onError={reason => …}>`
+hears the same once, after the render that first tried, so a handler that sets
+state gets its placeholder painted next frame. `imageTry()` in
+`runtime/native.ts` is the same load returning the code instead of throwing,
+for probing a file before deciding what to render.
+
 ## Toolchain requirement
 
 Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
@@ -286,7 +308,7 @@ Present: flex layout (one axis per container, grow, shrink, gap, padding, alignm
 absolute positioning with z-order and opacity, clipping, scroll containers with
 wheel and carried offsets, hit testing, hover, press, focus and tab order, text
 input with selection and clipboard, caret movement, wrapped and measured text
-with optional font fallback, PNG and JPEG images with fill/contain/cover, several
+with optional font fallback, PNG, JPEG, GIF and WebP images with fill/contain/cover, several
 top-level windows from one process, timers and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
 the desktop file chooser and file drops.
