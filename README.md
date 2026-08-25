@@ -39,6 +39,16 @@ process roughly 200 MB of RSS is shared, read-only Mesa/NVIDIA pages that every
 accelerated process maps — Electron included. Quoting RSS would credit both sides
 with the same inflated number and prove nothing.
 
+`MULLION_STATS=1` prints these at exit, with `heap_kb` beside them: what the
+program holds from malloc at that moment, across every arena, which `heapKb()`
+also returns to the app. It is the number to watch for a leak. The page counts
+move on their own -- the allocator keeps freed chunks and touches new pages as
+it reuses them, the driver's pools settle over the first minute or two -- so a
+client polling a JSON document once a second reads as a steady climb for that
+long and then flat, while the heap never moved. `tests/heap.sh` holds the heap
+to within 64 KiB across twenty thousand parses and four thousand frames of
+them.
+
 Two baselines are measured, because "the cost of a window" and "the cost of
 drawing in one" are different numbers. Against a bare SDL window that paints a
 single frame and then sits there (19.4 MiB private), the toolkit plus the app

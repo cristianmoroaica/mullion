@@ -50,6 +50,7 @@ import {
   present,
   pumpEvents,
   privateKb as nativePrivateKb,
+  heapKb as nativeHeapKb,
   pssKb as nativePssKb,
   rssKb as nativeRssKb,
   textInput,
@@ -92,6 +93,7 @@ export class Stats {
   rssKb: number = 0;
   pssKb: number = 0;
   privateKb: number = 0;
+  heapKb: number = 0;
   anonKb: number = 0;
   cacheHits: number = 0;
   cacheMisses: number = 0;
@@ -453,11 +455,13 @@ export function runLoop(): void {
   stats.pssKb = nativePssKb();
   stats.privateKb = nativePrivateKb();
   stats.anonKb = nativeAnonKb();
+  stats.heapKb = nativeHeapKb();
   if (process.env["MULLION_STATS"] !== undefined) {
     console.log("mullion stats rss_kb=" + String(stats.rssKb) +
                 " pss_kb=" + String(stats.pssKb) +
                 " private_kb=" + String(stats.privateKb) +
                 " anon_kb=" + String(stats.anonKb) +
+                " heap_kb=" + String(stats.heapKb) +
                 " frames=" + String(stats.frames) +
                 " last_frame_ms=" + String(stats.lastFrameMs) +
                 " text_cache_hits=" + String(stats.cacheHits) +
@@ -478,6 +482,7 @@ export function runLoop(): void {
 /** Exposed so an app can report its own footprint; the benchmark reads it too. */
 export function rssKb(): number { return nativeRssKb(); }
 export function privateKb(): number { return nativePrivateKb(); }
+export function heapKb(): number { return nativeHeapKb(); }
 
 
 /** Print every node whose right edge is past the window, innermost first. Used

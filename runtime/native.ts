@@ -220,6 +220,9 @@ export function pssKb(): number { return muMemKb(1); }
 export function privateKb(): number { return muMemKb(2); }
 /** Anonymous (heap/stack) share: the runtime's own allocations. */
 export function anonKb(): number { return muMemKb(3); }
+/** Live heap: what the program holds from malloc, not what the OS has
+ *  mapped. The number to watch for a leak. */
+export function heapKb(): number { return muMemKb(4); }
 export function capture(win: number, path: string): void { check(muCapture(win, path), "capture"); }
 
 

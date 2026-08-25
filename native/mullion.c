@@ -11,6 +11,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -1944,7 +1945,7 @@ int mu_capture(int win, const uint8_t *path, size_t len) {
 // would flatter nobody and mislead everyone. `MU_MEM_PRIVATE` (Private_Dirty) is
 // what this process actually costs the system; `MU_MEM_PSS` is its fair share of
 // everything it touches. The benchmark quotes all three.
-enum { MU_MEM_RSS = 0, MU_MEM_PSS = 1, MU_MEM_PRIVATE = 2, MU_MEM_ANON = 3 };
+enum { MU_MEM_RSS = 0, MU_MEM_PSS = 1, MU_MEM_PRIVATE = 2, MU_MEM_ANON = 3, MU_MEM_HEAP = 4 };
 
 static int read_kb(const char *path, const char *key) {
   FILE *f = fopen(path, "r");
@@ -1965,6 +1966,14 @@ int mu_mem_kb(int which) {
     case MU_MEM_PSS:     return read_kb("/proc/self/smaps_rollup", "Pss:");
     case MU_MEM_PRIVATE: return read_kb("/proc/self/smaps_rollup", "Private_Dirty:");
     case MU_MEM_ANON:    return read_kb("/proc/self/smaps_rollup", "Pss_Anon:");
+    case MU_MEM_HEAP: {
+      // Bytes the program holds from malloc right now, across every arena,
+      // mmapped chunks included. The page counts above move with the
+      // allocator's own caching and the renderer's surfaces; this one moves
+      // only when something is allocated and not freed.
+      struct mallinfo2 mi = mallinfo2();
+      return (int)((mi.uordblks + mi.hblkhd) / 1024);
+    }
     default: return MU_ERR_ARG;
   }
 }
