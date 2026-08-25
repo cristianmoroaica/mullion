@@ -8,5 +8,6 @@ build/
 /out
 /apps/*/out
 /apps/*/.mullion
+/tests/*/.mullion
 /bench/out
 /bench/electron-tasks/package-lock.json

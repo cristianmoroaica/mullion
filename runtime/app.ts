@@ -387,6 +387,13 @@ export function runLoop(): void {
             if (seen === nth) target = wins[i]!;
           }
         }
+        // Only one window holds focus, so gaining it takes it from the others
+        // first, as the window system would.
+        if (verb === "focus") {
+          for (let i = 0; i < wins.length; i++) {
+            if (wins[i] !== target && wins[i]!.open && wins[i]!.focused) focusPush(wins[i]!.handle, false);
+          }
+        }
         focusPush(target.handle, verb === "focus");
         pumpEvents(handle);
       } else if (verb === "shot") {
