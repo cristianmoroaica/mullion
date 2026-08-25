@@ -95,3 +95,42 @@ Mullion does not have yet.
 
 `tests/t3/probe.ts` is deliberately not in the test suite: it needs a live
 server and real data, so it is a measurement tool, not an assertion.
+
+## The client
+
+`apps/t3/` is a Mullion-native front end: `client.ts` is the protocol,
+`main.tsx` the interface. It pairs, persists the bearer token under
+`~/.config/mullion-t3/token`, loads the read model, and shows projects, threads
+and messages in three panes. `startTurn` dispatches `thread.turn.start` over
+`/api/orchestration/dispatch`, so the write path is HTTP too -- no WebSocket
+required for either reading or commanding.
+
+The command shape is verified without running an agent against real data: a
+malformed command is refused at 400 by schema validation, while a well-formed
+one for a nonexistent thread reaches execution and fails at 500. The difference
+between those two responses is the proof.
+
+## What it costs, honestly
+
+Holding the read model dominates this client:
+
+| | |
+| --- | --- |
+| Peak RSS | 751 MiB |
+| Steady Private_Dirty | 419 MiB |
+| Steady PSS | 441 MiB |
+
+That is not the toolkit -- the showcase app sits at 22.7 MiB private with two
+windows open. It is the 123 MB snapshot.
+
+Pruning was tried and does not help. Keeping a window of 80 messages per thread
+and keeping none at all leave the process the same size, with an identical peak.
+Resident cost is set by the peak of parsing a 123 MB document, and those pages
+are not returned afterwards; dropping references cannot undo that. The message
+window stays because it bounds layout work on a thread with thousands of
+bubbles, not because it saves memory.
+
+The only real fix is to never materialise the document: narrower queries over
+the WebSocket RPC at `GET /ws`, which speaks Effect RPC with JSON serialization
+and needs a WebSocket client Mullion does not have. Until then, this client's
+memory is a property of the snapshot endpoint rather than of Mullion.
