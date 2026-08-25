@@ -46,6 +46,7 @@ import {
   anonKb as nativeAnonKb,
   capture,
   dropPush,
+  focusPush,
   present,
   pumpEvents,
   privateKb as nativePrivateKb,
@@ -58,6 +59,7 @@ import {
   windowCreate,
   windowDestroy,
   windowHeight,
+  windowFocused as nativeWindowFocused,
   windowScale,
   windowWidth
 } from "./native.js";
@@ -111,6 +113,8 @@ export class Win {
   height: number = 0;
   needsRedraw: boolean = true;
   open: boolean = true;
+  /** OS-window focus, distinct from the focused control in `input.focusKey`. */
+  focused: boolean = false;
   constructor(background: Color, render: (t: Tree) => number) {
     this.background = background;
     this.render = render;
@@ -124,6 +128,7 @@ const wins: Win[] = [];
 export function openWindow(cfg: Config, render: (t: Tree) => number): Win {
   const w = new Win(cfg.background, render);
   w.handle = windowCreate(cfg.width, cfg.height, cfg.title, cfg.resizable);
+  w.focused = nativeWindowFocused(w.handle);
   w.title = cfg.title;
   w.width = windowWidth(w.handle);
   w.height = windowHeight(w.handle);
@@ -140,6 +145,42 @@ export function closeWindow(w: Win): void {
   if (!w.open) return;
   w.open = false;
   windowDestroy(w.handle);
+}
+
+/** Whether `w` currently holds keyboard focus according to the window system. */
+export function windowFocused(w: Win): boolean { return w.open && w.focused; }
+
+/** Whether any open window in this application currently holds OS focus. */
+export function isFocused(): boolean {
+  for (let i = 0; i < wins.length; i++) {
+    if (wins[i]!.open && wins[i]!.focused) return true;
+  }
+  return false;
+}
+
+export type FocusListener = (w: Win, focused: boolean) => void;
+const focusListeners: FocusListener[] = [];
+
+/** Subscribe to OS-window focus changes. The returned function unsubscribes. */
+export function onWindowFocusChanged(listener: FocusListener): () => void {
+  focusListeners.push(listener);
+  return () => {
+    for (let i = 0; i < focusListeners.length; i++) {
+      if (focusListeners[i] === listener) {
+        focusListeners.splice(i, 1);
+        return;
+      }
+    }
+  };
+}
+
+function focusChanged(w: Win, focused: boolean): void {
+  if (w.focused === focused) return;
+  w.focused = focused;
+  w.needsRedraw = true;
+  // A listener may unsubscribe itself, so dispatch over a stable snapshot.
+  const listeners = focusListeners.slice(0, focusListeners.length);
+  for (let i = 0; i < listeners.length; i++) listeners[i]!(w, focused);
 }
 
 export function windowCount(): number {
@@ -265,11 +306,12 @@ export function runLoop(): void {
       else if (type === EV_WHEEL) { wheel(t, io, out, c); }
       else if (type === EV_KEY_DOWN) { keyDown(t, io, out, b, c); }
       else if (type === EV_TEXT) { dispatchTextInput(t, io, out, sTxt); }
-      else if (type === EV_FOCUS_IN) { setFrontWindow(a); }
+      else if (type === EV_FOCUS_IN) { setFrontWindow(a); focusChanged(w, true); }
       else if (type === EV_DROP_BEGIN) { dropBegin(); }
       else if (type === EV_DROP_FILE) { dropFile(b, c, sTxt); }
       else if (type === EV_DROP_COMPLETE) { if (dropComplete()) out.redraw = true; }
       else if (type === EV_MOUSE_LEAVE || type === EV_FOCUS_OUT) {
+        if (type === EV_FOCUS_OUT) focusChanged(w, false);
         if (io.hoverKey.length > 0) { io.hoverKey = ""; out.redraw = true; }
       }
       if (out.redraw) w.needsRedraw = true;
@@ -330,6 +372,22 @@ export function runLoop(): void {
         pumpEvents(handle);
       } else if (verb === "pickfail") {
         resolveForTest(arg, 1);
+        pumpEvents(handle);
+      } else if (verb === "focus" || verb === "blur") {
+        // Pick an open window by 1-based opening order, or the active window
+        // when no argument is supplied, then use the same native event path as
+        // a compositor-provided focus change.
+        let target = active;
+        if (arg.length > 0) {
+          const nth = parseInt(arg, 10);
+          let seen = 0;
+          for (let i = 0; i < wins.length; i++) {
+            if (!wins[i]!.open) continue;
+            seen++;
+            if (seen === nth) target = wins[i]!;
+          }
+        }
+        focusPush(target.handle, verb === "focus");
         pumpEvents(handle);
       } else if (verb === "shot") {
         // Re-paint without swapping: after a present the back buffer holds

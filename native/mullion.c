@@ -1768,6 +1768,26 @@ int mu_drop_push(int win, int kind, const uint8_t *path, size_t len) {
   return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
 }
 
+// Query the compositor's current keyboard-focus flag once when a runtime
+// window is created. Subsequent state is maintained from focus events so the
+// same behavior is deterministic under the headless driver.
+int mu_window_focused(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  return (SDL_GetWindowFlags(s->w) & SDL_WINDOW_INPUT_FOCUS) ? 1 : 0;
+}
+
+// Test hook: enqueue the native focus event that the compositor would send.
+int mu_focus_push(int win, int gained) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = gained ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST;
+  e.window.windowID = s->id;
+  return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
+}
+
 static int win_handle_from_id(Uint32 id) {
   for (int i = 0; i < MU_MAX_WIN; i++)
     if (g_win[i].used && g_win[i].id == id) return mu_pack(i, g_win[i].gen);

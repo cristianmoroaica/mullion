@@ -13,6 +13,8 @@ declare function muWindowWidth(win: number): number;
 declare function muWindowHeight(win: number): number;
 declare function muWindowScaleX1000(win: number): number;
 declare function muWindowSetTitle(win: number, title: string): number;
+declare function muWindowFocused(win: number): number;
+declare function muFocusPush(win: number, gained: number): number;
 
 declare function muFontOpen(name: string, sizePt: number): number;
 declare function muFontAddFallback(font: number, fallback: number): number;
@@ -128,6 +130,16 @@ export const CURSOR_DEFAULT = 0;
 export const CURSOR_POINTER = 1;
 export const CURSOR_TEXT = 2;
 export const CURSOR_RESIZE_NS = 3;
+
+/** Whether `win` holds keyboard focus right now, as the window system sees it. */
+export function windowFocused(win: number): boolean {
+  return check(muWindowFocused(win), "window focused") !== 0;
+}
+
+/** Test hook: queue a window focus event through the real native event path. */
+export function focusPush(win: number, gained: boolean): void {
+  check(muFocusPush(win, gained ? 1 : 0), "focus push");
+}
 
 export function init(): void { check(muInit(), "init"); }
 export function quit(): void { muQuit(); }

@@ -355,6 +355,12 @@ exactly the size the app asked for:
 MULLION_DRIVE="click:285,84|type:Delta|click:595,84|shot:/tmp/a.bmp" ./out/tasks
 ```
 
+Applications can distinguish control focus from OS-window visibility. Each
+`Win` exposes `windowFocused(win)`, `isFocused()` answers whether any app window
+is focused, and `onWindowFocusChanged` reports per-window transitions. The
+driver accepts `focus` and `blur` (optionally followed by a 1-based window
+number) so background behavior is covered by the native event path in tests.
+
 ## Alpha scope
 
 Layout follows CSS flexbox where that is predictable and departs where it is not:
@@ -368,7 +374,8 @@ absolute positioning with z-order and opacity, clipping, scroll containers with
 wheel and carried offsets, hit testing, hover, press, focus and tab order, text
 input with selection and clipboard, caret movement, wrapped and measured text
 with optional font fallback, colour emoji scaled to the line, PNG, JPEG, GIF and WebP images with fill/contain/cover, several
-top-level windows from one process, timers and clock-driven animation, HTTP,
+top-level windows from one process, OS-window focus state and callbacks, timers
+and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
 the desktop file chooser and file drops, audio and video playback.
 

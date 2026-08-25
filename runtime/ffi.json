@@ -436,6 +436,8 @@
     { "name": "muMediaDraw", "symbol": "mu_media_draw", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "u8"], "returns": "i32" },
     { "name": "muMediaClose", "symbol": "mu_media_close", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaCount", "symbol": "mu_media_count", "params": [], "returns": "i32" },
+    { "name": "muWindowFocused", "symbol": "mu_window_focused", "params": ["i32"], "returns": "i32" },
+    { "name": "muFocusPush", "symbol": "mu_focus_push", "params": ["i32", "i32"], "returns": "i32" },
     {
       "name": "muClipboardSet",
       "symbol": "mu_clipboard_set",
