@@ -19,6 +19,7 @@ import {
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
 import { begin, flushImageErrors, useImageWindow } from "./elements.js";
+import { tick as mediaTick, useMediaWindow } from "./media.js";
 import { layout, wrapStats } from "./layout.js";
 import {
   EV_DROP_BEGIN,
@@ -185,6 +186,7 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   // to thread it through every component signature.
   begin(next);
   useImageWindow(w.handle);
+  useMediaWindow(w.handle);
   next.root = w.render(next);
   carryScroll(w.tree, next);
   const previous = w.tree;
@@ -315,6 +317,7 @@ export function runLoop(): void {
           if (httpTick()) active.needsRedraw = true;
           if (wsTick()) active.needsRedraw = true;
           if (filesTick()) active.needsRedraw = true;
+          if (mediaTick()) active.needsRedraw = true;
         }
       } else if (verb === "drop") {
         const paths = arg.split("\n");
@@ -340,6 +343,7 @@ export function runLoop(): void {
       // A request refused before it left the process answers on the next
       // turn; a script that expects the error must see it before its next step.
       if (filesTick()) active.needsRedraw = true;
+      if (mediaTick()) active.needsRedraw = true;
       if (out.quit) running = false;
       active.needsRedraw = true;
       continue;
@@ -368,6 +372,9 @@ export function runLoop(): void {
     if (httpTick()) invalidateAll();
     if (wsTick()) invalidateAll();
     if (filesTick()) invalidateAll();
+    // A player wakes the sleep above when it has a frame or news; serving it
+    // here keeps the picture and the app's idea of the clock in the same frame.
+    if (mediaTick()) invalidateAll();
 
     if (out.quit) running = false;
     if (out.redraw) invalidateAll();

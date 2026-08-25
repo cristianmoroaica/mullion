@@ -1,0 +1,155 @@
+// Playback at the native boundary, against files tests/media.sh generates in
+// MULLION_MEDIA_DIR: a video loads with its size and length, seeks land on the
+// frame asked for, the end is reported and sticks, a replay starts over, audio
+// plays with no picture, bad files fail with a reason and without taking the
+// process down, and closing gives everything back. Under MULLION_MEDIA_TEST,
+// so no sound card is needed. Frame captures go to the same directory for the
+// script to check the colours.
+import { init, quit, windowCreate, windowDestroy, clear, capture, nowMs, pumpEvents } from "../../runtime/native.js";
+import {
+  ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
+  mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
+  mediaPause, mediaPlay, mediaPoll, mediaSeek, mediaSeeking, mediaState, mediaTimeMs, mediaWidth
+} from "../../runtime/native.js";
+
+let passed = 0;
+let failed = 0;
+
+function ok(name: string, cond: boolean, detail: string): void {
+  if (cond) { passed++; console.log("  ok   " + name); }
+  else { failed++; console.log("  FAIL " + name + "  " + detail); }
+}
+
+const dir = process.env["MULLION_MEDIA_DIR"];
+if (dir === undefined || dir.length === 0) {
+  console.log("media: MULLION_MEDIA_DIR is not set");
+  process.exit(1);
+}
+const at = (name: string): string => dir + "/" + name;
+
+function noop(t: number, a: number, b: number, c: number, d: number, s: string): void {}
+
+/** Poll `m` until `cond` holds or `ms` pass. */
+function until(m: number, cond: () => boolean, ms: number): boolean {
+  const deadline = nowMs() + ms;
+  while (nowMs() < deadline) {
+    mediaPoll(m);
+    pumpEvents(noop);
+    if (cond()) return true;
+  }
+  return cond();
+}
+
+function near(a: number, b: number, tol: number): boolean { return a >= b - tol && a <= b + tol; }
+
+init();
+const win = windowCreate(64, 48, "media", false);
+const other = windowCreate(32, 32, "other", false);
+
+// --- a video file
+const clip = mediaOpen(win, at("clip.mp4"));
+ok("open returns a handle", clip > 0, "got " + String(clip));
+ok("seeking before the streams are known is refused", mediaSeek(clip, 100) === ERR_ARG, "");
+ok("the file loads, paused", until(clip, () => mediaState(clip) === MEDIA_PAUSED, 5000),
+   "state " + String(mediaState(clip)) + " " + mediaError(clip));
+ok("duration is the file's", near(mediaDurationMs(clip), 2000, 80), String(mediaDurationMs(clip)));
+ok("frame size is the file's", mediaWidth(clip) === 64 && mediaHeight(clip) === 48,
+   String(mediaWidth(clip)) + "x" + String(mediaHeight(clip)));
+ok("no failure text while nothing failed", mediaError(clip) === "", mediaError(clip));
+
+ok("the first frame arrives while paused", until(clip, () => mediaFrames(clip) > 0, 3000), String(mediaFrames(clip)));
+ok("nothing is seeking yet", !mediaSeeking(clip), "");
+
+// Seeks land on the frame asked for: the second half of the clip is blue.
+ok("seek is accepted once loaded", mediaSeek(clip, 1500) === 0, "");
+ok("a seek is in flight until its frame lands", mediaSeeking(clip), "");
+ok("the seeked frame arrives while paused", until(clip, () => !mediaSeeking(clip) && mediaTimeMs(clip) === 1500, 3000),
+   "seeking " + String(mediaSeeking(clip)) + " frames " + String(mediaFrames(clip)) + " time " + String(mediaTimeMs(clip)));
+clear(win, 0, 0, 0);
+ok("drawing the frame works", mediaDraw(win, clip, 0, 0, 64, 48, 0, 0, 0, 0, 255) === 0, "");
+capture(win, at("at1500.bmp"));
+ok("a frame cannot be drawn into another window", mediaDraw(other, clip, 0, 0, 32, 32, 0, 0, 0, 0, 255) === ERR_ARG, "");
+
+mediaSeek(clip, 500);
+ok("seeking back lands on the earlier frame", until(clip, () => !mediaSeeking(clip) && mediaTimeMs(clip) === 500, 3000),
+   "seeking " + String(mediaSeeking(clip)) + " time " + String(mediaTimeMs(clip)));
+clear(win, 0, 0, 0);
+mediaDraw(win, clip, 0, 0, 64, 48, 0, 0, 0, 0, 255);
+capture(win, at("at500.bmp"));
+
+// Play to the end. The clock runs in real time under the null audio output.
+ok("play is accepted", mediaPlay(clip) === 0, "");
+ok("playing is reported", until(clip, () => mediaState(clip) === MEDIA_PLAYING, 2000), String(mediaState(clip)));
+ok("the end is reported", until(clip, () => mediaState(clip) === MEDIA_ENDED, 6000),
+   "state " + String(mediaState(clip)) + " at " + String(mediaTimeMs(clip)));
+ok("the clock stops at the last frame", near(mediaTimeMs(clip), 1900, 150), String(mediaTimeMs(clip)));
+until(clip, () => false, 300);
+ok("ended sticks", mediaState(clip) === MEDIA_ENDED, String(mediaState(clip)));
+ok("the last frame is still drawable", mediaDraw(win, clip, 0, 0, 64, 48, 0, 0, 0, 0, 255) === 0, "");
+
+// Play again from the end: starts over.
+mediaPlay(clip);
+ok("playing from the end starts over", until(clip, () => mediaState(clip) === MEDIA_PLAYING && mediaTimeMs(clip) < 800, 3000),
+   "state " + String(mediaState(clip)) + " at " + String(mediaTimeMs(clip)));
+ok("pause is accepted", mediaPause(clip) === 0, "");
+ok("paused is reported", until(clip, () => mediaState(clip) === MEDIA_PAUSED, 2000), String(mediaState(clip)));
+const held = mediaTimeMs(clip);
+until(clip, () => false, 300);
+ok("the clock holds while paused", mediaTimeMs(clip) === held, String(held) + " then " + String(mediaTimeMs(clip)));
+ok("a seek past the end ends", mediaSeek(clip, 9000) === 0 && until(clip, () => mediaState(clip) === MEDIA_ENDED, 3000),
+   String(mediaState(clip)));
+
+// --- other containers
+const webm = mediaOpen(win, at("clip.webm"));
+ok("webm loads", until(webm, () => mediaState(webm) === MEDIA_PAUSED, 5000), mediaError(webm));
+ok("webm has the same picture and length", mediaWidth(webm) === 64 && near(mediaDurationMs(webm), 2000, 80),
+   String(mediaWidth(webm)) + " " + String(mediaDurationMs(webm)));
+mediaClose(webm);
+
+// --- audio only
+const tone = mediaOpen(win, at("tone.ogg"));
+ok("audio loads", until(tone, () => mediaState(tone) === MEDIA_PAUSED, 5000), mediaError(tone));
+ok("audio has no picture", mediaWidth(tone) === 0 && mediaHeight(tone) === 0 && mediaFrames(tone) === 0,
+   String(mediaWidth(tone)) + "x" + String(mediaHeight(tone)));
+ok("audio duration is the file's", near(mediaDurationMs(tone), 1500, 80), String(mediaDurationMs(tone)));
+ok("drawing an audio player draws nothing and is fine", mediaDraw(win, tone, 0, 0, 64, 48, 0, 0, 0, 0, 255) === 0, "");
+mediaPlay(tone);
+ok("audio plays to the end", until(tone, () => mediaState(tone) === MEDIA_ENDED, 5000),
+   "state " + String(mediaState(tone)) + " at " + String(mediaTimeMs(tone)));
+mediaClose(tone);
+const mp3 = mediaOpen(win, at("tone.mp3"));
+ok("mp3 loads", until(mp3, () => mediaState(mp3) === MEDIA_PAUSED, 5000), mediaError(mp3));
+ok("mp3 duration is the file's", near(mediaDurationMs(mp3), 1500, 120), String(mediaDurationMs(mp3)));
+mediaClose(mp3);
+
+// --- failures are states, not aborts
+const missing = mediaOpen(win, at("missing.mp4"));
+ok("a missing file opens into a player", missing > 0, String(missing));
+ok("and then fails", until(missing, () => mediaState(missing) === MEDIA_FAILED, 5000), String(mediaState(missing)));
+ok("with a reason", mediaError(missing).length > 0, mediaError(missing));
+ok("play on a failed player is refused", mediaPlay(missing) === ERR_ARG, "");
+ok("seek on a failed player is refused", mediaSeek(missing, 0) === ERR_ARG, "");
+mediaClose(missing);
+const text = mediaOpen(win, at("notmedia.txt"));
+ok("a file that is not media fails", until(text, () => mediaState(text) === MEDIA_FAILED, 5000), String(mediaState(text)));
+ok("and says the format is not recognised", mediaError(text).indexOf("format") >= 0, mediaError(text));
+mediaClose(text);
+
+// --- disposal and limits
+ok("closing works", mediaClose(clip) === 0, "");
+ok("a closed handle is stale", mediaState(clip) === ERR_HANDLE && mediaClose(clip) === ERR_HANDLE, String(mediaState(clip)));
+ok("nothing is left open", mediaCount() === 0, String(mediaCount()));
+const many: number[] = [];
+for (let i = 0; i < 8; i++) many.push(mediaOpen(win, at("tone.ogg")));
+ok("eight players open at once", many[7]! > 0, String(many[7]!));
+ok("a ninth is refused as full", mediaOpen(win, at("tone.ogg")) === ERR_FULL, "");
+for (let i = 0; i < 8; i++) mediaClose(many[i]!);
+ok("all eight close", mediaCount() === 0, String(mediaCount()));
+ok("a stale window is refused", mediaOpen(9999, at("tone.ogg")) === ERR_HANDLE, "");
+
+windowDestroy(other);
+windowDestroy(win);
+quit();
+console.log("");
+console.log("media: " + String(passed) + " passed, " + String(failed) + " failed");
+process.exit(failed === 0 ? 0 : 1);

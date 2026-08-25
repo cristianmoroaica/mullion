@@ -2,7 +2,7 @@
 # Builds the C shim into the static archive the FFI manifest links against.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-CFLAGS=$(pkg-config --cflags sdl3 sdl3-ttf openssl dbus-1 libwebp libwebpdemux)
+CFLAGS=$(pkg-config --cflags sdl3 sdl3-ttf openssl dbus-1 libwebp libwebpdemux mpv)
 clang -c native/mullion.c -o native/mullion.o $CFLAGS -O2 -Wall -Wextra
 clang -c native/net.c -o native/net.o $CFLAGS -O2 -Wall -Wextra
 clang -c native/http.c -o native/http.o $CFLAGS -O2 -Wall -Wextra

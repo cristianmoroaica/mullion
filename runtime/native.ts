@@ -57,6 +57,24 @@ declare function muImageDraw(win: number, img: number, x: number, y: number, w: 
 declare function muImageClose(img: number): number;
 declare function muImageCount(): number;
 
+declare function muMediaOpen(win: number, path: string): number;
+declare function muMediaPoll(m: number): number;
+declare function muMediaState(m: number): number;
+declare function muMediaPlay(m: number): number;
+declare function muMediaPause(m: number): number;
+declare function muMediaSeek(m: number, ms: number): number;
+declare function muMediaDurationMs(m: number): number;
+declare function muMediaTimeMs(m: number): number;
+declare function muMediaWidth(m: number): number;
+declare function muMediaHeight(m: number): number;
+declare function muMediaFrames(m: number): number;
+declare function muMediaSeeking(m: number): number;
+declare function muMediaErrorByte(m: number, i: number): number;
+declare function muMediaDraw(win: number, m: number, x: number, y: number, w: number, h: number,
+                             sx: number, sy: number, sw: number, sh: number, alpha: number): number;
+declare function muMediaClose(m: number): number;
+declare function muMediaCount(): number;
+
 declare function muClipboardSet(text: string): number;
 declare function muClipboardPoll(): number;
 declare function muClipboardByte(i: number): number;
@@ -215,6 +233,55 @@ export function imageDraw(win: number, img: number, x: number, y: number, w: num
 }
 export function imageClose(img: number): void { check(muImageClose(img), "image close"); }
 export function imageCount(): number { return muImageCount(); }
+
+// ------------------------------------------------------------------- media
+
+export const MEDIA_LOADING = 0;
+export const MEDIA_PAUSED = 1;
+export const MEDIA_PLAYING = 2;
+export const MEDIA_ENDED = 3;
+export const MEDIA_FAILED = -1;
+
+/** Open a local audio or video file for playback into `win`, paused. The
+ *  handle, or the negative code saying why not (ERR_FULL: every player slot
+ *  is taken). What the file turns out to be arrives through `mediaPoll`. */
+export function mediaOpen(win: number, path: string): number { return muMediaOpen(win, path); }
+/** Serve the player's pending work: stream info, frames, the end, a failure.
+ *  Returns whether anything visible changed. */
+export function mediaPoll(m: number): boolean { return check(muMediaPoll(m), "media poll") !== 0; }
+/** One of the MEDIA_* states, or a negative error code for a stale handle. */
+export function mediaState(m: number): number { return muMediaState(m); }
+export function mediaPlay(m: number): number { return muMediaPlay(m); }
+export function mediaPause(m: number): number { return muMediaPause(m); }
+/** Absolute, frame-exact; ERR_ARG before the file's streams are known. */
+export function mediaSeek(m: number, ms: number): number { return muMediaSeek(m, ms); }
+export function mediaDurationMs(m: number): number { return check(muMediaDurationMs(m), "media duration"); }
+export function mediaTimeMs(m: number): number { return check(muMediaTimeMs(m), "media time"); }
+/** Frame size; 0 by 0 for audio, and until the streams are known. */
+export function mediaWidth(m: number): number { return check(muMediaWidth(m), "media width"); }
+export function mediaHeight(m: number): number { return check(muMediaHeight(m), "media height"); }
+/** Frames uploaded so far: a way to know the picture has changed. */
+export function mediaFrames(m: number): number { return check(muMediaFrames(m), "media frames"); }
+/** Whether a seek is still landing: the clock may already read the target
+ *  while the picture still shows where playback was. */
+export function mediaSeeking(m: number): boolean { return check(muMediaSeeking(m), "media seeking") !== 0; }
+/** Why the player failed; empty while it has not. */
+export function mediaError(m: number): string {
+  const bytes: number[] = [];
+  for (let i = 0; ; i++) {
+    const b = muMediaErrorByte(m, i);
+    if (b < 0) break;
+    bytes.push(b);
+  }
+  return decodeUtf8(bytes);
+}
+/** Same contract as `imageDraw`; draws nothing before the first frame. */
+export function mediaDraw(win: number, m: number, x: number, y: number, w: number, h: number,
+                          sx: number, sy: number, sw: number, sh: number, alpha: number): number {
+  return muMediaDraw(win, m, x, y, w, h, sx, sy, sw, sh, alpha);
+}
+export function mediaClose(m: number): number { return muMediaClose(m); }
+export function mediaCount(): number { return muMediaCount(); }
 
 // --------------------------------------------------------------- clipboard
 

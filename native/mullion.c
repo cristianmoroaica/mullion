@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <dbus/dbus.h>
 #include <webp/decode.h>
+#include <mpv/client.h>
+#include <mpv/render.h>
 #include <webp/demux.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -37,6 +39,7 @@
 #define MU_MAX_FONT   32
 #define MU_MAX_IMAGE  256
 #define MU_MAX_DIALOG 8
+#define MU_MAX_MEDIA  8
 // Decoded RGBA is w*h*4 bytes on the heap and again on the GPU, and the header
 // is trusted for the size before a byte is decoded. A side beyond what a
 // texture can hold, or a sheet past 32 megapixels (128 MiB of RGBA), is refused
@@ -147,6 +150,7 @@ static size_t  g_text_bytes;
 
 static void text_cache_release(MuText *e);
 static Uint32 g_dialog_event;
+static Uint32 g_media_event;    // an mpv thread wants the main thread's attention
 static int    g_dialog_test;
 static void image_drop_win(int win);
 
@@ -180,6 +184,7 @@ int mu_init(void) {
   if (!TTF_Init()) { SDL_Quit(); return MU_ERR_PLATFORM; }
   g_ready = 1;
   g_dialog_event = SDL_RegisterEvents(1);
+  g_media_event  = SDL_RegisterEvents(1);
   // The portal is spoken to from worker threads, one private connection each.
   dbus_threads_init_default();
   g_dialog_test  = getenv("MULLION_DIALOG_TEST") != NULL;
@@ -928,6 +933,327 @@ int mu_image_count(void) {
   return n;
 }
 
+// ------------------------------------------------------------------- media
+
+// Playback lives in libmpv: demuxing, decoding, the clock and audio output are
+// its, and the platform's audio stack sits behind its `ao`. Video comes out
+// through mpv's software render API into an RGB buffer this side uploads to a
+// streaming texture. No GL context is involved, so the offscreen driver the
+// tests run under draws exactly what a window would, and a machine with no
+// GPU plays the same file the same way.
+//
+// MULLION_MEDIA_TEST routes audio to mpv's null output: the clock still runs
+// in real time, nothing reaches a device, and a test needs no sound card.
+typedef struct {
+  mpv_handle         *h;
+  mpv_render_context *rc;
+  SDL_Texture        *tex;
+  unsigned char      *buf;
+  size_t              stride;
+  int                 win, gen, used;
+  int                 w, h_px;           // display size of the frame; 0 for audio-only
+  int                 loaded;            // the file's streams are known
+  int                 failed;            // loading or playback broke; `err` says how
+  int                 ended;
+  int                 seeking;           // a seek was issued and mpv has not restarted from it
+  int                 frames;            // frames uploaded so far
+  char                err[160];
+  SDL_AtomicInt       woke;
+} MuMedia;
+
+static MuMedia g_media[MU_MAX_MEDIA];
+
+static MuMedia *media_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_MEDIA) return NULL;
+  MuMedia *m = &g_media[i];
+  if (!m->used || m->gen != mu_gen(h)) return NULL;
+  return m;
+}
+
+// Runs on mpv's threads, for client events and for "a new frame is ready"
+// alike. It may not touch mpv and must be quick, so it does one thing: wake
+// the main loop, which polls. One wake is enough until it has been served.
+static void media_wake(void *ctx) {
+  MuMedia *m = (MuMedia *)ctx;
+  if (!SDL_CompareAndSwapAtomicInt(&m->woke, 0, 1)) return;
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = g_media_event;
+  SDL_PushEvent(&e);
+}
+
+// Give the player a frame surface of `w` by `h`, replacing any it has. An
+// audio-only file never gets one and draws nothing.
+static void media_surface(MuMedia *m, int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0 || w > MU_IMAGE_MAX_SIDE || h > MU_IMAGE_MAX_SIDE) return;
+  if (m->tex && m->w == (int)w && m->h_px == (int)h) return;
+  MuWin *ws = win_of(m->win);
+  if (!ws) return;
+  size_t stride = ((size_t)w * 4u + 63u) & ~(size_t)63u;
+  unsigned char *buf = (unsigned char *)SDL_aligned_alloc(64, stride * (size_t)h);
+  if (!buf) return;
+  SDL_Texture *tex = SDL_CreateTexture(ws->r, SDL_PIXELFORMAT_RGBX32, SDL_TEXTUREACCESS_STREAMING, (int)w, (int)h);
+  if (!tex) { SDL_aligned_free(buf); return; }
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+  SDL_memset(buf, 0, stride * (size_t)h);
+  if (m->tex) SDL_DestroyTexture(m->tex);
+  if (m->buf) SDL_aligned_free(m->buf);
+  m->buf = buf; m->stride = stride; m->tex = tex;
+  m->w = (int)w; m->h_px = (int)h;
+}
+
+// The streams are known: a video track's coded size is, so the surface can
+// exist before the first frame. The display size -- the one that honours a
+// non-square pixel aspect -- only arrives when the video output configures
+// itself, and media_poll swaps the surface for one that size then.
+static void media_loaded(MuMedia *m) {
+  m->loaded = 1;
+  int64_t w = 0, h = 0;
+  if (mpv_get_property(m->h, "width", MPV_FORMAT_INT64, &w) < 0 ||
+      mpv_get_property(m->h, "height", MPV_FORMAT_INT64, &h) < 0)
+    return;
+  media_surface(m, w, h);
+}
+
+static void media_reconfigured(MuMedia *m) {
+  int64_t w = 0, h = 0;
+  if (mpv_get_property(m->h, "dwidth", MPV_FORMAT_INT64, &w) < 0 ||
+      mpv_get_property(m->h, "dheight", MPV_FORMAT_INT64, &h) < 0)
+    return;
+  media_surface(m, w, h);
+}
+
+static void media_render(MuMedia *m) {
+  int size[2] = { m->w, m->h_px };
+  char fmt[] = "rgb0";
+  mpv_render_param params[] = {
+    { MPV_RENDER_PARAM_SW_SIZE,    size },
+    { MPV_RENDER_PARAM_SW_FORMAT,  fmt },
+    { MPV_RENDER_PARAM_SW_STRIDE,  &m->stride },
+    { MPV_RENDER_PARAM_SW_POINTER, m->buf },
+    { 0, NULL }
+  };
+  if (mpv_render_context_render(m->rc, params) < 0) return;
+  SDL_UpdateTexture(m->tex, NULL, m->buf, (int)m->stride);
+  m->frames++;
+}
+
+// Serve whatever mpv has queued: stream info, a failure, a frame, the end.
+// Returns whether anything an app could see changed.
+static int media_poll(MuMedia *m) {
+  int changed = 0;
+  SDL_SetAtomicInt(&m->woke, 0);
+  for (;;) {
+    mpv_event *e = mpv_wait_event(m->h, 0);
+    if (e->event_id == MPV_EVENT_NONE) break;
+    if (e->event_id == MPV_EVENT_FILE_LOADED) { media_loaded(m); changed = 1; }
+    else if (e->event_id == MPV_EVENT_VIDEO_RECONFIG) { media_reconfigured(m); changed = 1; }
+    // Emitted once the first frame after a seek has reached the video output,
+    // so by the time it is drained the target frame is rendered or pending
+    // below. A frame queued before the seek may be rendered in the meantime;
+    // that is why the clock alone does not say the seek has landed.
+    else if (e->event_id == MPV_EVENT_PLAYBACK_RESTART) { m->seeking = 0; changed = 1; }
+    else if (e->event_id == MPV_EVENT_END_FILE) {
+      mpv_event_end_file *ef = (mpv_event_end_file *)e->data;
+      if (ef->reason == MPV_END_FILE_REASON_ERROR) {
+        m->failed = 1;
+        SDL_snprintf(m->err, sizeof(m->err), "%s", mpv_error_string(ef->error));
+        changed = 1;
+      } else if (ef->reason == MPV_END_FILE_REASON_EOF) {
+        m->ended = 1;
+        changed = 1;
+      }
+    }
+  }
+  if (m->tex && (mpv_render_context_update(m->rc) & MPV_RENDER_UPDATE_FRAME)) {
+    media_render(m);
+    changed = 1;
+  }
+  if (m->loaded && !m->failed) {
+    int eof = 0;
+    if (mpv_get_property(m->h, "eof-reached", MPV_FORMAT_FLAG, &eof) >= 0 && eof != m->ended) {
+      m->ended = eof;
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
+static void media_release(MuMedia *m) {
+  // Order matters: the render context must go before the core, and the core
+  // must be fully torn down before the slot can be reused -- its threads may
+  // still call media_wake until then.
+  if (m->rc) mpv_render_context_free(m->rc);
+  if (m->h) mpv_terminate_destroy(m->h);
+  if (m->tex) SDL_DestroyTexture(m->tex);
+  if (m->buf) SDL_aligned_free(m->buf);
+  m->rc = NULL; m->h = NULL; m->tex = NULL; m->buf = NULL;
+  m->used = 0; m->loaded = 0; m->failed = 0; m->ended = 0; m->seeking = 0;
+  m->w = 0; m->h_px = 0; m->frames = 0; m->err[0] = '\0';
+}
+
+// Open a local file for playback into `win`. The player starts paused;
+// `mu_media_play` begins, and a play requested before the streams are known
+// starts as soon as they are. The demuxer's read-ahead is capped so a long
+// file never grows the process with it.
+int mu_media_open(int win, const uint8_t *path, size_t len) {
+  MuWin *ws = win_of(win);
+  if (!ws) return MU_ERR_HANDLE;
+  if (!g_media_event) return MU_ERR_INIT;
+  char buf[1024];
+  if (len >= sizeof(buf)) return MU_ERR_ARG;
+  SDL_memcpy(buf, path, len); buf[len] = '\0';
+
+  int slot = -1;
+  for (int i = 0; i < MU_MAX_MEDIA; i++) if (!g_media[i].used) { slot = i; break; }
+  if (slot < 0) return MU_ERR_FULL;
+  MuMedia *m = &g_media[slot];
+
+  mpv_handle *h = mpv_create();
+  if (!h) return MU_ERR_PLATFORM;
+  mpv_set_option_string(h, "vo", "libmpv");
+  mpv_set_option_string(h, "hwdec", "no");
+  mpv_set_option_string(h, "keep-open", "yes");          // stay on the last frame at the end
+  mpv_set_option_string(h, "pause", "yes");
+  mpv_set_option_string(h, "idle", "yes");
+  mpv_set_option_string(h, "terminal", "no");
+  mpv_set_option_string(h, "audio-display", "no");       // cover art is not a video track
+  mpv_set_option_string(h, "demuxer-max-bytes", "33554432");
+  mpv_set_option_string(h, "demuxer-max-back-bytes", "8388608");
+  if (getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
+  mpv_request_log_messages(h, "no");
+  if (mpv_initialize(h) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
+
+  mpv_render_context *rc = NULL;
+  mpv_render_param params[] = {
+    { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_SW },
+    { 0, NULL }
+  };
+  if (mpv_render_context_create(&rc, h, params) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
+
+  m->h = h; m->rc = rc; m->win = win;
+  m->gen = (m->gen + 1) & 0x7ffff;
+  m->used = 1;
+  SDL_SetAtomicInt(&m->woke, 0);
+  mpv_set_wakeup_callback(h, media_wake, m);
+  mpv_render_context_set_update_callback(rc, media_wake, m);
+
+  const char *cmd[] = { "loadfile", buf, NULL };
+  if (mpv_command(h, cmd) < 0) { media_release(m); return MU_ERR_PLATFORM; }
+  return mu_pack(slot, m->gen);
+}
+
+int mu_media_poll(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  return media_poll(m);
+}
+
+// 0 loading, 1 paused, 2 playing, 3 ended, -1 failed. Ended is sticky until a
+// play or seek moves away from the end.
+int mu_media_state(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (m->failed) return -1;
+  if (!m->loaded) return 0;
+  if (m->ended) return 3;
+  int paused = 1;
+  mpv_get_property(m->h, "pause", MPV_FORMAT_FLAG, &paused);
+  return paused ? 1 : 2;
+}
+
+int mu_media_play(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (m->failed) return MU_ERR_ARG;
+  if (m->ended) {
+    const char *cmd[] = { "seek", "0", "absolute+exact", NULL };
+    if (mpv_command(m->h, cmd) >= 0) m->seeking = 1;
+    m->ended = 0;
+  }
+  return mpv_set_property_string(m->h, "pause", "no") < 0 ? MU_ERR_PLATFORM : MU_OK;
+}
+
+int mu_media_pause(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (m->failed) return MU_ERR_ARG;
+  return mpv_set_property_string(m->h, "pause", "yes") < 0 ? MU_ERR_PLATFORM : MU_OK;
+}
+
+// Absolute, frame-exact. Refused until the streams are known, because mpv
+// has nothing to seek in yet and would refuse it too.
+int mu_media_seek(int media, int ms) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (m->failed || !m->loaded) return MU_ERR_ARG;
+  if (ms < 0) ms = 0;
+  char at[32];
+  SDL_snprintf(at, sizeof(at), "%d.%03d", ms / 1000, ms % 1000);
+  const char *cmd[] = { "seek", at, "absolute+exact", NULL };
+  if (mpv_command(m->h, cmd) < 0) return MU_ERR_PLATFORM;
+  m->ended = 0;
+  m->seeking = 1;
+  return MU_OK;
+}
+
+// Whether a seek is still in flight: the clock may already read the target
+// while the picture still shows where playback was.
+int mu_media_seeking(int media) { MuMedia *m = media_of(media); return m ? (m->seeking != 0) : MU_ERR_HANDLE; }
+
+static int media_ms(MuMedia *m, const char *prop) {
+  double v = 0;
+  if (mpv_get_property(m->h, prop, MPV_FORMAT_DOUBLE, &v) < 0 || v < 0) return 0;
+  if (v > 2147483.0) return 2147483647;
+  return (int)(v * 1000.0 + 0.5);
+}
+
+int mu_media_duration_ms(int media) { MuMedia *m = media_of(media); return m ? media_ms(m, "duration") : MU_ERR_HANDLE; }
+int mu_media_time_ms(int media)     { MuMedia *m = media_of(media); return m ? media_ms(m, "time-pos") : MU_ERR_HANDLE; }
+int mu_media_width(int media)       { MuMedia *m = media_of(media); return m ? m->w : MU_ERR_HANDLE; }
+int mu_media_height(int media)      { MuMedia *m = media_of(media); return m ? m->h_px : MU_ERR_HANDLE; }
+int mu_media_frames(int media)      { MuMedia *m = media_of(media); return m ? m->frames : MU_ERR_HANDLE; }
+
+// The failure text, a byte at a time through the scalar ABI; -1 past the end.
+int mu_media_error_byte(int media, int i) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (i < 0 || (size_t)i >= SDL_strlen(m->err)) return -1;
+  return (unsigned char)m->err[i];
+}
+
+// Same contract as mu_image_draw. Before the first frame, and for audio,
+// there is nothing to draw and nothing is.
+int mu_media_draw(int win, int media, int x, int y, int w, int h,
+                  int sx, int sy, int sw, int sh, uint8_t alpha) {
+  MuWin *ws = win_of(win);
+  MuMedia *m = media_of(media);
+  if (!ws || !m) return MU_ERR_HANDLE;
+  if (m->win != win) return MU_ERR_ARG;
+  if (!m->tex || m->frames == 0) return MU_OK;
+  SDL_FRect dst = { (float)x, (float)y, (float)w, (float)h };
+  SDL_SetTextureAlphaMod(m->tex, alpha);
+  if (sw > 0 && sh > 0) {
+    SDL_FRect src = { (float)sx, (float)sy, (float)sw, (float)sh };
+    return SDL_RenderTexture(ws->r, m->tex, &src, &dst) ? MU_OK : MU_ERR_PLATFORM;
+  }
+  return SDL_RenderTexture(ws->r, m->tex, NULL, &dst) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_media_close(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  media_release(m);
+  return MU_OK;
+}
+
+int mu_media_count(void) {
+  int n = 0;
+  for (int i = 0; i < MU_MAX_MEDIA; i++) if (g_media[i].used) n++;
+  return n;
+}
+
 // --------------------------------------------------------------- clipboard
 
 int mu_clipboard_set(const uint8_t *text, size_t len) {
@@ -1524,6 +1850,7 @@ static int dispatch(SDL_Event *e, mu_event_cb cb, void *ctx) {
          (int)e->drop.x, (int)e->drop.y, 0, "", ctx); return 1;
     default:
       if (e->type == g_dialog_event) return dispatch_dialog(e, cb, ctx);
+      if (e->type == g_media_event) return 0;      // a wake-up only; the loop polls
       return 0;
   }
 }
@@ -1625,6 +1952,8 @@ int mu_mem_kb(int which) {
 int mu_rss_kb(void) { return mu_mem_kb(MU_MEM_RSS); }
 
 int mu_quit(void) {
+  for (int i = 0; i < MU_MAX_MEDIA; i++)
+    if (g_media[i].used) media_release(&g_media[i]);
   for (int i = 0; i < MU_MAX_IMAGE; i++)
     if (g_image[i].used) { SDL_DestroyTexture(g_image[i].tex); g_image[i].used = 0; }
   if (g_clip) { SDL_free(g_clip); g_clip = NULL; g_clip_len = 0; }

@@ -1,0 +1,173 @@
+// Local audio and video playback. A `Player` owns one open file: it reports
+// what the file is once that is known, plays, pauses and seeks it, says where
+// the clock stands, and tells the app when the end or a failure arrives. The
+// picture, if there is one, is drawn by a `<video player={p}>` element; an
+// audio-only player needs no element at all.
+//
+// Everything runs through the shim's libmpv player, so the codecs are the
+// platform's and audio reaches whatever the desktop's sound stack is. Under
+// MULLION_MEDIA_TEST audio goes to a null device with the clock still running,
+// which is how the tests play real files on a machine with no sound card.
+
+import {
+  MEDIA_ENDED, MEDIA_FAILED, MEDIA_LOADING, MEDIA_PAUSED, MEDIA_PLAYING,
+  errorName, mediaClose, mediaDurationMs, mediaError, mediaHeight, mediaOpen, mediaPause,
+  mediaPlay, mediaPoll, mediaSeek, mediaSeeking, mediaState, mediaTimeMs, mediaWidth
+} from "./native.js";
+
+/** The file's streams are not known yet. */
+export const LOADING = MEDIA_LOADING;
+/** Ready and standing still; the state a file opens into. */
+export const PAUSED = MEDIA_PAUSED;
+export const PLAYING = MEDIA_PLAYING;
+/** Reached the end and holding the last frame. `play()` starts over. */
+export const ENDED = MEDIA_ENDED;
+/** Could not be opened or broke while playing; `error()` says why. */
+export const FAILED = MEDIA_FAILED;
+/** Disposed. Nothing else is ever reported. */
+export const CLOSED = 4;
+
+export class Player {
+  path: string;
+  /** Native handle, once the window exists to open into; -1 before and after. */
+  handle: number = -1;
+  /** Called once, when the streams are known and `duration()` and the size
+   *  are meaningful. */
+  onReady: () => void = () => {};
+  /** Called each time playback reaches the end. */
+  onEnded: () => void = () => {};
+  /** Called once if the file cannot be played, with the reason. */
+  onError: (reason: string) => void = (reason: string) => {};
+
+  // Bookkeeping for tick(): the last state reported, the clock as of the last
+  // redraw, and whether a play was asked for before the file could be opened.
+  last: number = LOADING;
+  lastTimeMs: number = 0;
+  wantPlay: boolean = false;
+  failure: string = "";
+  closed: boolean = false;
+
+  constructor(path: string) { this.path = path; }
+
+  state(): number {
+    if (this.closed) return CLOSED;
+    if (this.failure.length > 0) return FAILED;
+    if (this.handle < 0) return LOADING;
+    return mediaState(this.handle);
+  }
+  /** Streams known: paused, playing or ended. */
+  ready(): boolean { const s = this.state(); return s === PAUSED || s === PLAYING || s === ENDED; }
+  playing(): boolean { return this.state() === PLAYING; }
+  ended(): boolean { return this.state() === ENDED; }
+  /** Why the player failed; empty while it has not. */
+  error(): string {
+    if (this.failure.length > 0) return this.failure;
+    if (this.handle > 0 && mediaState(this.handle) === FAILED) return mediaError(this.handle);
+    return "";
+  }
+  /** Seconds; 0 until ready, and for streams that do not say. */
+  duration(): number { return this.handle > 0 ? mediaDurationMs(this.handle) / 1000 : 0; }
+  currentTime(): number { return this.handle > 0 ? mediaTimeMs(this.handle) / 1000 : 0; }
+  /** Frame size in pixels; 0 by 0 for audio, and until ready. */
+  width(): number { return this.handle > 0 ? mediaWidth(this.handle) : 0; }
+  height(): number { return this.handle > 0 ? mediaHeight(this.handle) : 0; }
+  hasVideo(): boolean { return this.width() > 0; }
+  /** A seek is still landing: `currentTime()` already reads the target while
+   *  the picture may still show where playback was. */
+  seeking(): boolean { return this.handle > 0 && mediaSeeking(this.handle); }
+
+  /** Start, or resume; from the end, start over. Before the file is open the
+   *  request is kept and honoured as soon as it is. */
+  play(): void {
+    if (this.closed || this.failure.length > 0) return;
+    if (this.handle < 0) { this.wantPlay = true; return; }
+    mediaPlay(this.handle);
+  }
+  pause(): void {
+    this.wantPlay = false;
+    if (this.handle > 0) mediaPause(this.handle);
+  }
+  /** Absolute, in seconds, clamped to the file. Ignored until ready. */
+  seek(seconds: number): void {
+    if (this.handle > 0 && this.ready()) mediaSeek(this.handle, Math.round(seconds * 1000));
+  }
+  /** Stop and release the decoder, its buffers and the frame texture. A
+   *  disposed player reports CLOSED and does nothing further. */
+  dispose(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.handle > 0) mediaClose(this.handle);
+    this.handle = -1;
+    for (let i = 0; i < players.length; i++) {
+      if (players[i] === this) { players.splice(i, 1); break; }
+    }
+  }
+}
+
+const players: Player[] = [];
+let mediaWindow = 0;
+
+/** The window players open into. Frames are textures, which belong to a
+ *  renderer; the first window is where every player draws. */
+export function useMediaWindow(win: number): void {
+  if (mediaWindow === 0) mediaWindow = win;
+}
+
+function tryOpen(p: Player): void {
+  const h = mediaOpen(mediaWindow, p.path);
+  if (h > 0) {
+    p.handle = h;
+    if (p.wantPlay) { p.wantPlay = false; mediaPlay(h); }
+  } else {
+    p.failure = errorName(h);
+  }
+}
+
+/** Open `path` for playback, paused. Never throws: a file that cannot be
+ *  played reports FAILED and calls `onError`, so one bad attachment is a
+ *  message with a note on it rather than a crash. */
+export function open(path: string): Player {
+  const p = new Player(path);
+  players.push(p);
+  if (mediaWindow > 0) tryOpen(p);
+  return p;
+}
+
+/** Live players, for the app's own bookkeeping and for leak checks. */
+export function count(): number { return players.length; }
+
+/** Serve every player: open the ones that waited for a window, take frames
+ *  and news from the decoder, and deliver transitions to the app. Returns
+ *  whether the screen should be redrawn. Runs on the render thread, between
+ *  events and paint, so what a callback sets is what the next frame shows. */
+export function tick(): boolean {
+  let redraw = false;
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i]!;
+    if (p.handle < 0 && p.failure.length === 0 && mediaWindow > 0) tryOpen(p);
+    if (p.handle > 0 && mediaPoll(p.handle)) redraw = true;
+    const s = p.state();
+    if (s !== p.last) {
+      const was = p.last;
+      p.last = s;
+      redraw = true;
+      // Function-valued fields are copied before invocation: ScriptC supports
+      // indirect calls through locals, while a property-call expression is
+      // intentionally not part of its method dispatch surface.
+      const ready = p.onReady;
+      const ended = p.onEnded;
+      const failed = p.onError;
+      if (was === LOADING && (s === PAUSED || s === PLAYING || s === ENDED) && ready !== null) ready();
+      if (s === ENDED && ended !== null) ended();
+      if (s === FAILED && failed !== null) failed(p.error());
+    }
+    // A progress bar has nothing else to wake it while audio plays, so the
+    // clock itself is a reason to redraw, ten times a second.
+    if (s === PLAYING) {
+      const t = mediaTimeMs(p.handle);
+      const d = t > p.lastTimeMs ? t - p.lastTimeMs : p.lastTimeMs - t;
+      if (d >= 100) { p.lastTimeMs = t; redraw = true; }
+    }
+  }
+  return redraw;
+}

@@ -10,9 +10,10 @@ import {
   DIR_ROW, JUSTIFY_BETWEEN, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_START,
   FIT_CONTAIN, FIT_COVER, FIT_FILL,
   POS_ABSOLUTE, POS_STATIC,
-  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree
+  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_VIDEO, TAG_SCROLL, TAG_TEXT, Tree
 } from "./dom.js";
 import { errorName, imageTry, imageHeight, imageWidth } from "./native.js";
+import { Player } from "./media.js";
 
 let current: Tree = new Tree();
 
@@ -193,6 +194,20 @@ export function imageOnError(style: Style, key: string, src: string,
     n.imgW = imgW[found]!;
     n.imgH = imgH[found]!;
   }
+  return attach(id, key, []);
+}
+
+/** The picture of a `Player` (see media.ts). Sized like an image: with no
+ *  width or height given the element takes the frame's own pixel size, and
+ *  `fit` decides how a frame fills an imposed one. Before the first frame,
+ *  and for audio, it paints only its own background. */
+export function video(style: Style, key: string, player: Player): number {
+  const t = current;
+  const id = t.create(TAG_VIDEO, style);
+  const n = t.node(id);
+  n.image = player.handle;
+  n.imgW = player.width();
+  n.imgH = player.height();
   return attach(id, key, []);
 }
 

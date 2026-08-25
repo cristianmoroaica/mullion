@@ -22,7 +22,7 @@ function isElementType(name: ts.EntityName): boolean {
 
 /** Runtime helpers the generated module may need; only the used ones are imported. */
 const ELEMENT_HELPERS = new Set([
-  "box", "scroll", "text", "button", "input", "spacer", "image", "imageOnError", "styleOf", "kids",
+  "box", "scroll", "text", "button", "input", "spacer", "image", "imageOnError", "video", "styleOf", "kids",
   "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle"
 ]);
 const DOM_HELPERS = new Set(["rgb", "rgba", "hexColor"]);
@@ -348,6 +348,10 @@ export class Lowerer {
       }
       return f.createCallExpression(this.useElement("image"), undefined,
         [style, keyExpr, this.requireString(a.get("src"), open, "src")]);
+    }
+    if (tag === "video") {
+      return f.createCallExpression(this.useElement("video"), undefined,
+        [style, keyExpr, this.requireString(a.get("player"), open, "player")]);
     }
     throw new Diag(open, `<${tag}> is not part of the dialect`);
   }

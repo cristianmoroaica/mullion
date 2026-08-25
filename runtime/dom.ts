@@ -13,6 +13,7 @@ export const TAG_INPUT = 3;
 export const TAG_SCROLL = 4;
 export const TAG_SPACER = 5;
 export const TAG_IMAGE = 6;
+export const TAG_VIDEO = 7;
 
 export const DIR_COLUMN = 0;
 export const DIR_ROW = 1;

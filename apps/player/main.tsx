@@ -1,0 +1,76 @@
+// A player for one local file: the picture, a progress bar, play/pause, a
+// second either way, and the clock. Audio files play the same way with no
+// picture; a file that cannot play says why in the status line. Prints what
+// happens so a driven run can be checked.
+
+import { Config, run } from "../../runtime/app.js";
+import { ENDED, FAILED, LOADING, PLAYING, Player, open } from "../../runtime/media.js";
+
+const file = process.env["MULLION_MEDIA_FILE"] ?? "";
+const player: Player = open(file);
+player.onReady = () => {
+  console.log("ready " + String(Math.round(player.duration() * 1000)) + "ms " +
+              String(player.width()) + "x" + String(player.height()));
+};
+player.onEnded = () => { console.log("ended"); };
+player.onError = (reason: string) => { console.log("error: " + reason); };
+
+function clock(seconds: number): string {
+  const total = Math.floor(seconds);
+  const m = Math.floor(total / 60);
+  const s = total - m * 60;
+  return String(m) + ":" + (s < 10 ? "0" : "") + String(s);
+}
+
+function toggle(): void {
+  if (player.playing()) player.pause();
+  else player.play();
+}
+
+function status(): string {
+  const s = player.state();
+  if (s === LOADING) return "opening " + file;
+  if (s === FAILED) return "cannot play: " + player.error();
+  if (!player.hasVideo()) return "audio only";
+  return String(player.width()) + " x " + String(player.height()) + (s === ENDED ? " · finished" : "");
+}
+
+function render(): number {
+  const s = player.state();
+  const label = s === PLAYING ? "Pause" : (s === ENDED ? "Replay" : "Play");
+  const duration = player.duration();
+  const at = player.currentTime();
+  const filled = duration > 0 ? Math.round(320 * (at / duration)) : 0;
+  return (
+    <box style={{ padding: 16, gap: 12, background: "#1c1c22" }}>
+      <video player={player}
+             style={{ width: 320, height: 240, background: "#000000", fit: "contain" }} />
+      <box style={{ width: 320, height: 6, radius: 3, background: "#3a3a44" }}>
+        <box style={{ width: filled, height: 6, radius: 3, background: "#5b8def" }} />
+      </box>
+      <row style={{ gap: 10, align: "center" }}>
+        <button key="toggle" onClick={toggle}
+                style={{ width: 80, paddingY: 8, radius: 6, align: "center",
+                         background: "#5b8def", color: "#ffffff", bold: true }}>
+          {label}
+        </button>
+        <button key="back" onClick={() => player.seek(player.currentTime() - 1)}
+                style={{ paddingX: 12, paddingY: 8, radius: 6, background: "#2c2c36", color: "#e0e0e6" }}>
+          -1s
+        </button>
+        <button key="forward" onClick={() => player.seek(player.currentTime() + 1)}
+                style={{ paddingX: 12, paddingY: 8, radius: 6, background: "#2c2c36", color: "#e0e0e6" }}>
+          +1s
+        </button>
+        <text style={{ color: "#c8c8d0" }}>{clock(at) + " / " + clock(duration)}</text>
+      </row>
+      <text style={{ fontSize: 12, color: "#8a8a96" }}>{status()}</text>
+    </box>
+  );
+}
+
+const cfg = new Config();
+cfg.title = "Player — Mullion";
+cfg.width = 352;
+cfg.height = 360;
+run(cfg, render);

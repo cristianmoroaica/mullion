@@ -277,6 +277,45 @@ state gets its placeholder painted next frame. `imageTry()` in
 `runtime/native.ts` is the same load returning the code instead of throwing,
 for probing a file before deciding what to render.
 
+## Media
+
+`runtime/media` plays a local audio or video file: `open(path)` gives a
+`Player` with `play()`, `pause()`, `seek(seconds)`, `duration()`,
+`currentTime()`, `state()` (loading, paused, playing, ended, failed),
+`onReady`, `onEnded`, `onError` and `dispose()`. A `<video player={p}>`
+element draws the picture, laid out like an image -- the frame's own size
+unless one is imposed, then `fit: contain | cover | fill`. An audio file plays
+with no element at all, and a `<video>` bound to one paints only its
+background. `apps/player` is the whole thing in fifty lines.
+
+Playback lives in libmpv: demuxing, decoding, the clock and audio output are
+its, so the codecs are whatever the platform's ffmpeg carries (H.264, VP8/VP9,
+AAC, Vorbis, Opus, MP3 and the rest) and sound reaches whatever the desktop's
+audio stack is, with no device selection on this side. Video comes out through
+mpv's software render API into an RGB buffer that is uploaded to a streaming
+texture: no GL context is involved, decoding is software (`hwdec=no`), and the
+offscreen driver the tests run under draws exactly what a window would. A
+player wakes the event loop when it has a frame or news, and is served on the
+render thread between events and paint, so what a callback sets is what the
+next frame shows; while audio plays the clock itself redraws ten times a second
+so a progress bar moves.
+
+The end holds the last frame (`keep-open`) and is reported once; `play()`
+from there starts over. A seek is absolute and frame-exact, and `seeking()`
+stays true until mpv has restarted from it -- the clock reads the target at
+once, the picture follows. A file that cannot be played is a state, not an
+abort: the player reports `failed` with mpv's reason ("loading failed",
+"unrecognized file format") and the app carries on. The demuxer's read-ahead
+is capped at 32 MiB forward and 8 MiB back, so a long file never grows the
+process with it, and `dispose()` (or process exit) frees the decoder, its
+buffers and the frame texture. Eight players may be open at once; a ninth is
+refused as full rather than started.
+
+`MULLION_MEDIA_TEST=1` routes audio to mpv's null output with the clock still
+running, which is how `tests/media.sh` plays files it generates with ffmpeg
+on the spot -- a clip whose halves are red and blue, a tone, a text file --
+and checks the frames it captures, on a machine with no sound card.
+
 ## Toolchain requirement
 
 Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
@@ -331,7 +370,7 @@ input with selection and clipboard, caret movement, wrapped and measured text
 with optional font fallback, colour emoji scaled to the line, PNG, JPEG, GIF and WebP images with fill/contain/cover, several
 top-level windows from one process, timers and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
-the desktop file chooser and file drops.
+the desktop file chooser and file drops, audio and video playback.
 
 Not yet: IME preedit, right-to-left text, accessibility, menus,
 packaging beyond the bare binary. Linux and Wayland only.

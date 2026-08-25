@@ -7,6 +7,7 @@ import {
   ALIGN_CENTER,
   POS_ABSOLUTE,
   TAG_IMAGE,
+  TAG_VIDEO,
   ALIGN_END,
   ALIGN_STRETCH,
   AUTO,
@@ -149,7 +150,7 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
     return;
   }
 
-  if (n.tag === TAG_IMAGE) {
+  if (n.tag === TAG_IMAGE || n.tag === TAG_VIDEO) {
     // An image's intrinsic size is its pixel size. A box with no width or
     // height given therefore takes the picture's own dimensions, and `fit`
     // only starts mattering once a size is imposed on it.
@@ -222,7 +223,7 @@ export function minContentW(t: Tree, id: number): number {
     return narrowest;
   }
 
-  if (n.tag === TAG_IMAGE) return n.imgW;
+  if (n.tag === TAG_IMAGE || n.tag === TAG_VIDEO) return n.imgW;
 
   let minMain = 0;
   let minCross = 0;

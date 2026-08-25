@@ -420,6 +420,22 @@
       "params": [],
       "returns": "i32"
     },
+    { "name": "muMediaOpen", "symbol": "mu_media_open", "params": ["i32", "string"], "returns": "i32" },
+    { "name": "muMediaPoll", "symbol": "mu_media_poll", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaState", "symbol": "mu_media_state", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaPlay", "symbol": "mu_media_play", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaPause", "symbol": "mu_media_pause", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaSeek", "symbol": "mu_media_seek", "params": ["i32", "i32"], "returns": "i32" },
+    { "name": "muMediaDurationMs", "symbol": "mu_media_duration_ms", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaTimeMs", "symbol": "mu_media_time_ms", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaWidth", "symbol": "mu_media_width", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaHeight", "symbol": "mu_media_height", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaFrames", "symbol": "mu_media_frames", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaSeeking", "symbol": "mu_media_seeking", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaErrorByte", "symbol": "mu_media_error_byte", "params": ["i32", "i32"], "returns": "i32" },
+    { "name": "muMediaDraw", "symbol": "mu_media_draw", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "u8"], "returns": "i32" },
+    { "name": "muMediaClose", "symbol": "mu_media_close", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaCount", "symbol": "mu_media_count", "params": [], "returns": "i32" },
     {
       "name": "muClipboardSet",
       "symbol": "mu_clipboard_set",
@@ -600,6 +616,7 @@
     "crypto",
     "dbus-1",
     "webp",
-    "webpdemux"
+    "webpdemux",
+    "mpv"
   ]
 }

@@ -135,6 +135,14 @@ interface ImageProps extends BaseProps {
   onError?: (reason: string) => void;
 }
 
+/** The picture of a media player. Give it a `Player` from `runtime/media`;
+ *  the element draws whatever frame the player is showing and lays out like
+ *  an image: the frame's own size unless a size is imposed, then `fit`. An
+ *  audio-only player, or one still loading, paints only the background. */
+interface VideoProps extends BaseProps {
+  player: { handle: number };
+}
+
 declare namespace JSX {
   type Element = MullionElement;
   interface ElementChildrenAttribute { children: {} }
@@ -148,5 +156,6 @@ declare namespace JSX {
     scroll: ScrollProps;
     spacer: SpacerProps;
     image: ImageProps;
+    video: VideoProps;
   }
 }

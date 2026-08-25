@@ -13,6 +13,7 @@ import {
   TAG_INPUT,
   TAG_SCROLL,
   TAG_TEXT,
+  TAG_VIDEO,
   Tree
 } from "./dom.js";
 import { hasSelection, input, selEnd, selStart } from "./events.js";
@@ -25,9 +26,18 @@ import {
   fillRect,
   fillRoundRect,
   imageDraw,
+  mediaDraw,
   present,
   strokeRect
 } from "./native.js";
+
+// A picture and a video frame are fitted the same way; only who owns the
+// texture differs.
+function blit(win: number, tag: number, handle: number, x: number, y: number, w: number, h: number,
+              sx: number, sy: number, sw: number, sh: number, alpha: number): void {
+  if (tag === TAG_VIDEO) mediaDraw(win, handle, x, y, w, h, sx, sy, sw, sh, alpha);
+  else imageDraw(win, handle, x, y, w, h, sx, sy, sw, sh, alpha);
+}
 
 class ClipRect {
   x: number; y: number; w: number; h: number;
@@ -73,7 +83,7 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
                  s.borderColor.r, s.borderColor.g, s.borderColor.b, fade(s.borderColor.a));
   }
 
-  if (node.tag === TAG_IMAGE && node.image >= 0) {
+  if ((node.tag === TAG_IMAGE || node.tag === TAG_VIDEO) && node.image >= 0) {
     const boxX = x + s.padLeft;
     const boxY = y + s.padTop;
     const boxW = node.w - s.padLeft - s.padRight;
@@ -82,7 +92,7 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       const iw = node.imgW > 0 ? node.imgW : boxW;
       const ih = node.imgH > 0 ? node.imgH : boxH;
       if (s.fit === FIT_FILL) {
-        imageDraw(win, node.image, boxX, boxY, boxW, boxH, 0, 0, 0, 0, fade(255));
+        blit(win, node.tag, node.image, boxX, boxY, boxW, boxH, 0, 0, 0, 0, fade(255));
       } else if (s.fit === FIT_COVER) {
         // Crop in source space so the box is filled exactly and nothing spills
         // outside it -- cheaper and more predictable than an extra clip.
@@ -91,13 +101,13 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
         const sh = Math.round(boxH / scale);
         const sx = Math.round((iw - sw) / 2);
         const sy = Math.round((ih - sh) / 2);
-        imageDraw(win, node.image, boxX, boxY, boxW, boxH, sx, sy, sw, sh, fade(255));
+        blit(win, node.tag, node.image, boxX, boxY, boxW, boxH, sx, sy, sw, sh, fade(255));
       } else {
         const scale = (boxW / iw) < (boxH / ih) ? (boxW / iw) : (boxH / ih);
         const dw = Math.round(iw * scale);
         const dh = Math.round(ih * scale);
-        imageDraw(win, node.image, boxX + Math.floor((boxW - dw) / 2),
-                  boxY + Math.floor((boxH - dh) / 2), dw, dh, 0, 0, 0, 0, fade(255));
+        blit(win, node.tag, node.image, boxX + Math.floor((boxW - dw) / 2),
+             boxY + Math.floor((boxH - dh) / 2), dw, dh, 0, 0, 0, 0, fade(255));
       }
     }
   }
