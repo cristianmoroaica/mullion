@@ -145,6 +145,12 @@ export class Node {
   w: number = 0;
   h: number = 0;
   contentW: number = 0;
+  /** The narrowest this node can be without its text overflowing: the widest
+   *  single unbreakable run. CSS calls this min-content, and it is the floor a
+   *  flex item may shrink to. `contentW` is the max-content width, which is a
+   *  preference rather than a limit -- treating it as a limit makes a pane in a
+   *  row refuse to shrink and overflow the window instead of wrapping. */
+  minContentW: number = 0;
   contentH: number = 0;
   scrollY: number = 0;
   /** Wrapped text lines, filled in during measurement so paint never re-wraps. */

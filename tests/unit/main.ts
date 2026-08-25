@@ -461,8 +461,47 @@ function testCaretClampedToValue(): void {
   eq("caret clamped", io.caret, 3);
 }
 
+// ---- a row child gets its text wrapped at the width it actually receives.
+// Children are measured before `grow` is resolved, so a pane in a sidebar
+// layout would otherwise wrap its text at the whole window width and then be
+// cut off at its own edge.
+function testRowChildWrapsAtFinalWidth(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  t.node(root).style.direction = DIR_ROW;
+
+  const sidebar = makeBox(t, styled());
+  t.node(sidebar).style.width = 200;
+
+  const pane = makeBox(t, styled());
+  t.node(pane).style.grow = 1;
+
+  const long = t.create(TAG_TEXT, styled());
+  // Long enough that it must wrap at 600 and would wrap differently at 800.
+  t.node(long).text =
+    "The quick brown fox jumps over the lazy dog and keeps on running well past the edge "
+    + "and then keeps going for long enough that no single line could ever hold it all "
+    + "no matter how wide the window happens to be on this particular afternoon.";
+  t.append(pane, long);
+
+  t.append(root, sidebar);
+  t.append(root, pane);
+  layout(t, 800, 600);
+
+  const n = t.node(long);
+  ok("the pane took the remaining width", t.node(pane).w === 600);
+  let widest = 0;
+  for (let i = 0; i < n.lines.length; i++) {
+    const w = textWidth(n.style.fontSize, n.style.bold, n.lines[i]!);
+    if (w > widest) widest = w;
+  }
+  ok("no line is wider than the pane it sits in, got " + String(widest), widest <= 600);
+}
+
 init();
 testGrowExact();
+testRowChildWrapsAtFinalWidth();
 testPaddingAndGap();
 testAlignCenter();
 testJustifyBetween();

@@ -243,8 +243,14 @@ export function runLoop(): void {
         wheel(t, io, out, parseInt(arg, 10));
       } else if (verb === "wait") {
         // Let armed timers come due, so animation can be tested deterministically.
+        // Requests have to be pumped here too: a scripted wait is exactly how a
+        // test waits for one, and without this the loop is never reached and
+        // the response never lands.
         const until = nowMs() + parseFloat(arg);
-        while (nowMs() < until) { if (timerTick()) active.needsRedraw = true; }
+        while (nowMs() < until) {
+          if (timerTick()) active.needsRedraw = true;
+          if (httpTick()) active.needsRedraw = true;
+        }
       } else if (verb === "shot") {
         // Re-paint without swapping: after a present the back buffer holds
         // undefined pixels, so a capture taken then reads garbage.

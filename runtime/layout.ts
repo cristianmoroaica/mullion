@@ -75,7 +75,15 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
       const w = width(s.fontSize, s.bold, n.lines[i]!);
       if (w > widest) widest = w;
     }
+    // min-content: what the widest line would be if every break were taken.
+    const tight = wrap(n.text, s.fontSize, s.bold, 1);
+    let narrowest = 0;
+    for (let i = 0; i < tight.length; i++) {
+      const w = width(s.fontSize, s.bold, tight[i]!);
+      if (w > narrowest) narrowest = w;
+    }
     const lh = lineHeight(s.fontSize, s.bold);
+    n.minContentW = narrowest;
     n.contentW = widest;
     n.contentH = lh * (n.lines.length === 0 ? 1 : n.lines.length);
     return;
@@ -86,12 +94,15 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
     // height given therefore takes the picture's own dimensions, and `fit`
     // only starts mattering once a size is imposed on it.
     n.contentW = n.imgW;
+    n.minContentW = n.imgW;
     n.contentH = n.imgH;
     return;
   }
 
   let mainSum = 0;
   let crossMax = 0;
+  let minMain = 0;
+  let minCross = 0;
   let inFlow = 0;
   const kids = n.children;
   for (let i = 0; i < kids.length; i++) {
@@ -105,18 +116,28 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
     inFlow++;
     const kw = ks.width === AUTO ? kn.contentW + ks.padLeft + ks.padRight : ks.width;
     const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
+    // A declared width is not shrinkable, so it is its own minimum.
+    const kmin = ks.width === AUTO ? kn.minContentW + ks.padLeft + ks.padRight : ks.width;
     if (s.direction === DIR_ROW) {
       mainSum += kw;
+      minMain += kmin;
       if (kh > crossMax) crossMax = kh;
     } else {
       mainSum += kh;
       if (kw > crossMax) crossMax = kw;
+      if (kmin > minCross) minCross = kmin;
     }
   }
-  if (inFlow > 1) mainSum += s.gap * (inFlow - 1);
+  if (inFlow > 1) {
+    mainSum += s.gap * (inFlow - 1);
+    if (s.direction === DIR_ROW) minMain += s.gap * (inFlow - 1);
+  }
 
-  if (s.direction === DIR_ROW) { n.contentW = mainSum; n.contentH = crossMax; }
-  else { n.contentW = crossMax; n.contentH = mainSum; }
+  if (s.direction === DIR_ROW) {
+    n.contentW = mainSum; n.contentH = crossMax; n.minContentW = minMain;
+  } else {
+    n.contentW = crossMax; n.contentH = mainSum; n.minContentW = minCross;
+  }
 }
 
 /** Top-down pass. Assigns the final rect of every node in the subtree. */
@@ -180,7 +201,10 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
       // sibling looks equally shrinkable.
       const clips = kn.tag === TAG_SCROLL || ks.clip;
       const fixed = row ? ks.width : ks.height;
-      const content = row ? kn.contentW + ks.padLeft + ks.padRight
+      // Along a row the floor is min-content: text is allowed to re-wrap
+      // narrower rather than force the row to overflow. Along a column there is
+      // no equivalent -- height is already the consequence of a chosen width.
+      const content = row ? kn.minContentW + ks.padLeft + ks.padRight
                           : kn.contentH + ks.padTop + ks.padBottom;
       let min = declared;
       if (clips) {
@@ -235,6 +259,20 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
       handed += share;
     }
     free = 0;
+  }
+
+  if (row) {
+    // Children were measured against the container's whole inner width, because
+    // `grow` is not resolved until here. A text run that wrapped at that width
+    // and then landed in a narrower column would be cut off at the column edge,
+    // so re-measure every auto-width child against the width it actually got.
+    // Columns need no equivalent: a stretched column child is already as wide as
+    // the width it was measured with.
+    for (let i = 0; i < kids.length; i++) {
+      const kn = t.node(kids[i]!);
+      if (kn.style.width !== AUTO) continue;   // measured at its declared width
+      measure(t, kids[i]!, base[i]!, innerCross);
+    }
   }
 
   let cursor = row ? innerX : innerY;

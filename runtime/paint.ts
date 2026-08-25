@@ -102,6 +102,23 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
     }
   }
 
+  // A clipping box clips its own label as well as its children. Establishing it
+  // here rather than with the children is what lets a fixed-height button hold a
+  // title too long for it: without this the extra lines paint over the rows
+  // above and below, which look like neighbouring rows bleeding into each other.
+  let childClip = clip;
+  let childOffset = offsetY;
+  const clipping = s.clip || node.tag === TAG_SCROLL;
+  if (clipping) {
+    const inner = new ClipRect(x + s.padLeft, y + s.padTop,
+                               node.w - s.padLeft - s.padRight,
+                               node.h - s.padTop - s.padBottom);
+    childClip = intersect(clip, inner);
+    if (childClip.w <= 0 || childClip.h <= 0) return;
+    clipSet(win, childClip.x, childClip.y, childClip.w, childClip.h);
+    if (node.tag === TAG_SCROLL) childOffset = offsetY + node.scrollY;
+  }
+
   if (node.tag === TAG_TEXT || node.tag === TAG_BUTTON || node.tag === TAG_INPUT) {
     const font = get(s.fontSize, s.bold);
     const lh = lineHeight(s.fontSize, s.bold);
@@ -148,19 +165,9 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
   }
 
   const kids = node.children;
-  if (kids.length === 0) return;
-
-  let childClip = clip;
-  let childOffset = offsetY;
-  const clipping = s.clip || node.tag === TAG_SCROLL;
-  if (clipping) {
-    const inner = new ClipRect(x + s.padLeft, y + s.padTop,
-                               node.w - s.padLeft - s.padRight,
-                               node.h - s.padTop - s.padBottom);
-    childClip = intersect(clip, inner);
-    if (childClip.w <= 0 || childClip.h <= 0) return;
-    clipSet(win, childClip.x, childClip.y, childClip.w, childClip.h);
-    if (node.tag === TAG_SCROLL) childOffset = offsetY + node.scrollY;
+  if (kids.length === 0) {
+    if (clipping) restoreClip(win, clip);
+    return;
   }
 
   // Paint order is z-index, then document order. The sort has to be stable --
@@ -183,10 +190,13 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
   }
   for (let i = 0; i < order.length; i++) paintNode(t, win, order[i]!, childOffset, childClip, a);
 
-  if (clipping) {
-    if (clip.w <= 0 || clip.h <= 0) clipClear(win);
-    else clipSet(win, clip.x, clip.y, clip.w, clip.h);
-  }
+  if (clipping) restoreClip(win, clip);
+}
+
+/** Put back the clip that was in force before this node narrowed it. */
+function restoreClip(win: number, clip: ClipRect): void {
+  if (clip.w <= 0 || clip.h <= 0) clipClear(win);
+  else clipSet(win, clip.x, clip.y, clip.w, clip.h);
 }
 
 /** `swap` is false when the caller wants to read the framebuffer back first:
