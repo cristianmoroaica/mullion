@@ -807,16 +807,20 @@ static void dialog_free(MuDialog *d) {
   d->used = 0;
 }
 
-// Ask the desktop for files. Returns a request handle; the answer arrives as
+// Ask the desktop for a path. mode 0 opens existing files, 1 asks where to
+// save one, 2 picks folders. Returns a request handle; the answer arrives as
 // events. `filters` is "Images:png;jpg|Everything:*" — a name, a colon and an
-// SDL pattern per entry, bar-separated. `folder` is where the chooser opens,
-// or empty to let the desktop choose. Under MULLION_DIALOG_TEST nothing is
-// shown and the request waits for mu_dialog_resolve.
-int mu_dialog_open(int win, int allow_many, const uint8_t *filters, size_t flen,
+// SDL pattern per entry, bar-separated; folder choosers ignore it. `location`
+// is where the chooser opens: a folder, or for a save a "folder/name" whose
+// name is suggested to the user. Empty leaves it to the desktop. Under
+// MULLION_DIALOG_TEST nothing is shown and the request waits for
+// mu_dialog_resolve.
+int mu_dialog_open(int win, int mode, int allow_many, const uint8_t *filters, size_t flen,
                    const uint8_t *folder, size_t dlen) {
   MuWin *s = win_of(win);
   if (!s) return MU_ERR_HANDLE;
   if (!g_dialog_event) return MU_ERR_INIT;
+  if (mode < 0 || mode > 2) return MU_ERR_ARG;
   for (int i = 0; i < MU_MAX_DIALOG; i++) {
     MuDialog *d = &g_dialog[i];
     if (d->used) continue;
@@ -847,10 +851,12 @@ int mu_dialog_open(int win, int allow_many, const uint8_t *filters, size_t flen,
     d->used = 1;
     d->gen++;
     int h = mu_pack(i, d->gen);
-    if (!g_dialog_test)
-      SDL_ShowOpenFileDialog(dialog_cb, (void *)(intptr_t)h, s->w,
-                             d->nfilters ? d->filters : NULL, d->nfilters,
-                             d->folder, allow_many != 0);
+    if (g_dialog_test) return h;
+    const SDL_DialogFileFilter *f = d->nfilters ? d->filters : NULL;
+    void *ud = (void *)(intptr_t)h;
+    if (mode == 0)      SDL_ShowOpenFileDialog(dialog_cb, ud, s->w, f, d->nfilters, d->folder, allow_many != 0);
+    else if (mode == 1) SDL_ShowSaveFileDialog(dialog_cb, ud, s->w, f, d->nfilters, d->folder);
+    else                SDL_ShowOpenFolderDialog(dialog_cb, ud, s->w, d->folder, allow_many != 0);
     return h;
   }
   return MU_ERR_FULL;

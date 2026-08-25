@@ -69,6 +69,32 @@ check "second dropped" "$(printf '%s\n' "$out" | grep '^dropped: ' | sed -n 2p)"
 check "third dropped" "$(printf '%s\n' "$out" | grep '^dropped: ' | sed -n 3p)" "dropped: $long"
 check "one drop event" "$(printf '%s\n' "$out" | grep -c '^drop at ')" "1"
 
+# "Save as…" on the first attachment row, once one has been dropped.
+SAVE="click:478,142"
+dest='/tmp/Ünïcødé dir/Résumé copy.png'
+seeded="drop:$first"
+
+echo "files: save as returns the one approved destination"
+out=$(drive "$seeded|$SAVE|pick:$dest")
+check "destination reported" "$(printf '%s\n' "$out" | grep '^saved to: ')" "saved to: $dest"
+check "only one" "$(printf '%s\n' "$out" | grep -c '^saved to: ')" "1"
+
+echo "files: a cancelled save is not an error"
+out=$(drive "$seeded|$SAVE|pick:")
+check "cancel reported" "$(printf '%s\n' "$out" | grep -c '^save: cancelled')" "1"
+check "no error" "$(printf '%s\n' "$out" | grep -c '^save error')" "0"
+check "nothing saved" "$(printf '%s\n' "$out" | grep -c '^saved to: ')" "0"
+
+echo "files: a save dialog that cannot open is reported"
+out=$(drive "$seeded|$SAVE|pickfail:no portal")
+check "error reported" "$(printf '%s\n' "$out" | grep '^save error')" "save error: no portal"
+
+echo "files: a real file is copied to the approved destination"
+mkdir -p "$test_root/src" "$test_root/dst"
+printf 'hello attachment\n' > "$test_root/src/note.txt"
+out=$(drive "drop:$test_root/src/note.txt|$SAVE|pick:$test_root/dst/copy of note.txt")
+check "copy written" "$(cat "$test_root/dst/copy of note.txt" 2>/dev/null)" "hello attachment"
+
 echo "files: a second chooser click while one is open is not lost"
 out=$(drive "$BTN|$BTN|pick:$first|pick:$second")
 check "both answered" "$(printf '%s\n' "$out" | grep -c '^picked: ')" "2"

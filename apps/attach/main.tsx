@@ -7,7 +7,8 @@
 // drive hook and checks that the app saw exactly what the user approved.
 
 import { Config, run } from "../../runtime/app.js";
-import { ChooseOptions, chooseFiles, filter, onDrop } from "../../runtime/files.js";
+import { copyFileSync, existsSync } from "node:fs";
+import { ChooseOptions, SaveOptions, chooseFiles, filter, onDrop, saveFile } from "../../runtime/files.js";
 
 class State {
   attachments: string[] = [];
@@ -53,6 +54,28 @@ function pick(multiple: boolean): void {
   });
 }
 
+// "Save as": suggest the name the attachment has, let the desktop pick the
+// destination, then copy. The chooser only ever returns a path the user
+// approved; writing there is the app's own step.
+function saveCopy(source: string): void {
+  const opts = new SaveOptions();
+  opts.name = basename(source);
+  opts.filters = [filter("Everything", ["*"])];
+  saveFile(opts, (dest: string, error: string) => {
+    if (error.length > 0) {
+      state.status = "Could not open the save dialog: " + error;
+      console.log("save error: " + error);
+    } else if (dest.length === 0) {
+      state.status = "Save cancelled.";
+      console.log("save: cancelled");
+    } else {
+      if (existsSync(source)) copyFileSync(source, dest);
+      state.status = "Saved a copy to " + dest;
+      console.log("saved to: " + dest);
+    }
+  });
+}
+
 function remove(index: number): void {
   state.attachments.splice(index, 1);
   state.status = String(state.attachments.length) + " attached.";
@@ -65,6 +88,12 @@ function Attachment(props: { path: string; index: number }): number {
                   background: "#f2f3f6" }}>
       <text style={{ grow: 1, fontSize: 14, color: "#181a20" }}>{basename(props.path)}</text>
       <text style={{ fontSize: 12, color: "#9aa0ae" }}>{props.path}</text>
+      <button key={"save-" + String(props.index)} onClick={() => saveCopy(props.path)}
+              style={{ paddingX: 10, paddingY: 5, radius: 6, align: "center",
+                       background: "#ffffff", color: "#3a3f4c", fontSize: 13,
+                       borderWidth: 1, borderColor: "#dcdfe7" }}>
+        Save as…
+      </button>
       <button key={"rm-" + String(props.index)} onClick={() => remove(props.index)}
               style={{ paddingX: 10, paddingY: 5, radius: 6, align: "center",
                        background: "#ffffff", color: "#6e7482", fontSize: 13,

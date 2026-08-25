@@ -7,7 +7,7 @@
 // what lets a button handler open a chooser without stalling rendering or
 // input, and what keeps the window painting while the chooser is up.
 
-import { dialogOpen, dialogResolve } from "./native.js";
+import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve } from "./native.js";
 
 export class FileFilter {
   name: string = "";
@@ -55,20 +55,37 @@ let frontWin = 0;
  *  gain focus, which the loop reports here. */
 export function setFrontWindow(win: number): void { frontWin = win; }
 
-export function chooseFiles(opts: ChooseOptions, done: Chosen): void {
-  let spec = "";
-  for (let i = 0; i < opts.filters.length; i++) {
-    const f = opts.filters[i]!;
-    if (i > 0) spec += "|";
-    spec += f.name + ":" + (f.extensions.length === 0 ? "*" : f.extensions.join(";"));
+export class SaveOptions {
+  /** Filename to suggest -- the name the attachment arrived with, usually. */
+  name: string = "";
+  /** Folder the chooser opens in. Empty means the home directory when a name
+   *  is suggested, otherwise wherever the desktop last looked. */
+  folder: string = "";
+  filters: FileFilter[] = [];
+}
+
+/** The approved destination, or "" when the user cancelled. As with choosing,
+ *  a non-empty error means the desktop could not ask. */
+export type Saved = (path: string, error: string) => void;
+
+function spec(filters: FileFilter[]): string {
+  let out = "";
+  for (let i = 0; i < filters.length; i++) {
+    const f = filters[i]!;
+    if (i > 0) out += "|";
+    out += f.name + ":" + (f.extensions.length === 0 ? "*" : f.extensions.join(";"));
   }
+  return out;
+}
+
+function begin(mode: number, multiple: boolean, filters: string, location: string, done: Chosen): void {
   const p = new Pending(done);
   if (frontWin === 0) {
     p.error = "no window to attach the chooser to";
     failed.push(p);
     return;
   }
-  const req = dialogOpen(frontWin, opts.multiple, spec, opts.folder);
+  const req = dialogOpen(frontWin, mode, multiple, filters, location);
   if (req < 0) {
     p.error = req === -3 ? "too many choosers open at once" : "the file chooser is unavailable";
     failed.push(p);
@@ -76,6 +93,34 @@ export function chooseFiles(opts: ChooseOptions, done: Chosen): void {
   }
   p.req = req;
   inflight.push(p);
+}
+
+export function chooseFiles(opts: ChooseOptions, done: Chosen): void {
+  begin(DIALOG_OPEN, opts.multiple, spec(opts.filters), opts.folder, done);
+}
+
+/** Ask where to save a file. The desktop's chooser handles the overwrite
+ *  question; what comes back is one approved path, or "" on cancel. Nothing is
+ *  written -- the app owns the bytes and copies them where it was told. */
+export function saveFile(opts: SaveOptions, done: Saved): void {
+  let location = opts.folder;
+  if (opts.name.length > 0) {
+    // A bare name would be resolved against the working directory, which is
+    // nowhere a user thinks of; the home directory is the honest default.
+    let folder = opts.folder;
+    if (folder.length === 0) {
+      const home = process.env["HOME"];
+      folder = home === undefined ? "" : home;
+    }
+    location = folder.length === 0 ? opts.name : folder + "/" + opts.name;
+  }
+  begin(DIALOG_SAVE, false, spec(opts.filters), location,
+        (paths: string[], error: string) => { done(paths.length === 0 ? "" : paths[0]!, error); });
+}
+
+/** Ask for folders rather than files. Filters do not apply; `multiple` does. */
+export function chooseFolder(opts: ChooseOptions, done: Chosen): void {
+  begin(DIALOG_FOLDER, opts.multiple, "", opts.folder, done);
 }
 
 /** Outstanding requests. Exposed so a test can wait for the chooser to close. */

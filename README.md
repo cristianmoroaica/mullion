@@ -189,13 +189,18 @@ speaking that app's own Effect RPC over the WebSocket. See
 
 ## Files
 
-`runtime/files.ts` asks the desktop for files and hears about the ones dropped
+`runtime/files.ts` asks the desktop for paths and hears about files dropped
 on a window. `chooseFiles(opts, done)` returns at once; the answer reaches
 `done` on the loop as `(paths, error)`. Cancel is an empty list with an empty
 error — it is not a failure and is reported as none. A non-empty error means
 the desktop could not ask at all: no portal and no fallback chooser, or the
-request never left the process. `onDrop(handler)` delivers dropped paths
-together, in the order dropped, with the window position of the drop.
+request never left the process. `saveFile(opts, done)` asks where to put a
+file, suggesting `opts.name` (in `opts.folder`, or the home directory), and
+answers with the one approved path or `""` on cancel; the desktop's chooser
+owns the overwrite question, and nothing is written — the app copies its bytes
+where it was told. `chooseFolder(opts, done)` picks directories.
+`onDrop(handler)` delivers dropped paths together, in the order dropped, with
+the window position of the drop.
 
 The chooser is SDL's, which on Linux goes through the XDG Desktop Portal over
 D-Bus and falls back to zenity where no portal answers. Under a Wayland
@@ -274,5 +279,5 @@ top-level windows from one process, timers and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
 the desktop file chooser and file drops.
 
-Not yet: IME preedit, right-to-left text, accessibility, menus, save dialogs,
+Not yet: IME preedit, right-to-left text, accessibility, menus,
 packaging beyond the bare binary. Linux and Wayland only.

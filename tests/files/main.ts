@@ -3,7 +3,7 @@
 // failure are told apart, and paths cross the FFI whole. Runs under
 // MULLION_DIALOG_TEST, so nothing is shown.
 import { init, quit, windowCreate, windowDestroy, pumpEvents } from "../../runtime/native.js";
-import { dialogOpen, dialogResolve, dropPush } from "../../runtime/native.js";
+import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, dropPush } from "../../runtime/native.js";
 import {
   EV_DROP_BEGIN, EV_DROP_COMPLETE, EV_DROP_FILE, EV_PICK_DONE, EV_PICK_FILE
 } from "../../runtime/native.js";
@@ -53,7 +53,7 @@ for (let i = 0; i < 300; i++) long += "ünï";
 long += "/deep file.txt";
 const first = "/tmp/Ünïcødé dir/first photo.png";
 const second = "/tmp/ドキュメント/second.jpg";
-const req = dialogOpen(win, true, "Images:png;jpg|Everything:*", "/tmp");
+const req = dialogOpen(win, DIALOG_OPEN, true, "Images:png;jpg|Everything:*", "/tmp");
 ok("open returns a request handle", req > 0, "got " + String(req));
 ok("nothing arrives before the answer", drain().length === 0, "");
 ok("resolve accepts the open request", dialogResolve(req, first + "\n" + second + "\n" + long, 0) === 0, "");
@@ -72,7 +72,7 @@ ok("done carries the count and no error", evs.length === 4 && evs[3]!.b === 3 &&
 ok("a finished request is gone", dialogResolve(req, "", 0) < 0, "");
 
 // Cancel: done with zero paths and no error. Distinct from failure below.
-const req2 = dialogOpen(win, false, "", "");
+const req2 = dialogOpen(win, DIALOG_OPEN, false, "", "");
 dialogResolve(req2, "", 0);
 evs = drain();
 ok("cancel is one done event", evs.length === 1 && evs[0]!.type === EV_PICK_DONE, summary(evs));
@@ -80,7 +80,7 @@ ok("cancel has no paths and no error", evs.length === 1 && evs[0]!.b === 0 && ev
    summary(evs));
 
 // Failure: the platform could not ask. Negative status, reason in the text.
-const req3 = dialogOpen(win, false, "Text:txt", "");
+const req3 = dialogOpen(win, DIALOG_OPEN, false, "Text:txt", "");
 dialogResolve(req3, "portal unavailable", 1);
 evs = drain();
 ok("failure is one done event", evs.length === 1 && evs[0]!.type === EV_PICK_DONE, summary(evs));
@@ -89,6 +89,28 @@ ok("failure carries a negative status and the reason",
 
 // Handles are generation tagged: a stale one from an earlier slot is rejected.
 ok("stale request handle is rejected", dialogResolve(req2, "x", 0) < 0, "");
+
+// Saving asks the same machinery for one destination; the suggested name
+// rides in the location. Folders are a third mode. A mode SDL has no dialog
+// for is refused up front.
+const save = dialogOpen(win, DIALOG_SAVE, false, "Everything:*", "/tmp/somewhere/Résumé draft.pdf");
+ok("save opens a request", save > 0, String(save));
+dialogResolve(save, "/tmp/Ünïcødé dir/Résumé draft.pdf", 0);
+evs = drain();
+ok("save answers with one path then done", evs.length === 2 && evs[0]!.type === EV_PICK_FILE &&
+   evs[0]!.s === "/tmp/Ünïcødé dir/Résumé draft.pdf" && evs[1]!.type === EV_PICK_DONE && evs[1]!.b === 1,
+   summary(evs));
+const saveCancel = dialogOpen(win, DIALOG_SAVE, false, "", "");
+dialogResolve(saveCancel, "", 0);
+evs = drain();
+ok("save cancel is done with nothing", evs.length === 1 && evs[0]!.b === 0 && evs[0]!.c === 0, summary(evs));
+const folder = dialogOpen(win, DIALOG_FOLDER, true, "", "/tmp");
+ok("folder chooser opens a request", folder > 0, String(folder));
+dialogResolve(folder, "/tmp/a\n/tmp/b", 0);
+evs = drain();
+ok("folders arrive in order", evs.length === 3 && evs[0]!.s === "/tmp/a" && evs[1]!.s === "/tmp/b" &&
+   evs[2]!.b === 2, summary(evs));
+ok("an unknown mode is an argument error", dialogOpen(win, 7, false, "", "") === -5, "");
 
 // A drop goes through the same dispatch a compositor's would.
 dropPush(win, 0, "");
@@ -105,15 +127,15 @@ ok("drop events name the window", evs.length === 4 && evs[1]!.a === win, summary
 // Eight requests may be open at once; the ninth is refused rather than queued.
 const open: number[] = [];
 for (let i = 0; i < 8; i++) {
-  const r = dialogOpen(win, false, "", "");
+  const r = dialogOpen(win, DIALOG_OPEN, false, "", "");
   if (r > 0) open.push(r);
 }
 ok("eight requests may be outstanding", open.length === 8, "got " + String(open.length));
-ok("a ninth is refused with FULL", dialogOpen(win, false, "", "") === -3, "");
+ok("a ninth is refused with FULL", dialogOpen(win, DIALOG_OPEN, false, "", "") === -3, "");
 for (let i = 0; i < open.length; i++) dialogResolve(open[i]!, "", 0);
 evs = drain();
 ok("all eight close", evs.length === 8, String(evs.length));
-ok("slots are reusable", dialogOpen(win, false, "", "") > 0, "");
+ok("slots are reusable", dialogOpen(win, DIALOG_OPEN, false, "", "") > 0, "");
 
 windowDestroy(win);
 quit();

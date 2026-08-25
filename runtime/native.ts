@@ -314,15 +314,21 @@ export const EV_DROP_COMPLETE = 16;
 export const EV_PICK_FILE = 17;
 export const EV_PICK_DONE = 18;
 
-declare function muDialogOpen(win: number, allowMany: number, filters: string, folder: string): number;
+declare function muDialogOpen(win: number, mode: number, allowMany: number, filters: string, location: string): number;
 declare function muDialogResolve(req: number, list: string, status: number): number;
 declare function muDropPush(win: number, kind: number, path: string): number;
 
-/** Ask the desktop for files. Returns a request handle, or a negative code the
- *  caller reports through its own error path -- a chooser that cannot open is
- *  the app's business, not a reason to abort. */
-export function dialogOpen(win: number, allowMany: boolean, filters: string, folder: string): number {
-  return muDialogOpen(win, allowMany ? 1 : 0, filters, folder);
+export const DIALOG_OPEN = 0;
+export const DIALOG_SAVE = 1;
+export const DIALOG_FOLDER = 2;
+
+/** Ask the desktop for a path: existing files, a place to save one, or
+ *  folders. Returns a request handle, or a negative code the caller reports
+ *  through its own error path -- a chooser that cannot open is the app's
+ *  business, not a reason to abort. */
+export function dialogOpen(win: number, mode: number, allowMany: boolean, filters: string,
+                           location: string): number {
+  return muDialogOpen(win, mode, allowMany ? 1 : 0, filters, location);
 }
 /** Test hook: answer an outstanding request. Only reaches a request when the
  *  process runs under MULLION_DIALOG_TEST; otherwise the platform answers. */
