@@ -3,7 +3,8 @@
 // Same arrangement as http.ts: the socket lives on a worker thread and is
 // drained here between event dispatch and paint, so a handler may touch UI
 // state directly. Messages arrive through a file rather than the FFI because
-// they run to hundreds of kilobytes.
+// they run to hundreds of kilobytes. ws:// and wss:// are the same from here;
+// over wss the certificate is verified and a failure of trust is its own code.
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { nowMs, wsClose, wsDropped, wsOpen, wsPending, wsSend, wsState, wsTake } from "./native.js";
@@ -18,7 +19,10 @@ export const WS_ERR_SEND = -12;
 export const WS_ERR_RECEIVE = -13;
 export const WS_ERR_PROTOCOL = -14;
 export const WS_ERR_URL = -16;
+/** The TLS handshake failed for a reason other than trust. */
 export const WS_ERR_TLS = -17;
+/** The certificate is not trusted, or does not name the host in the URL. */
+export const WS_ERR_CERT = -18;
 
 export function wsErrorText(state: number): string {
   if (state === WS_ERR_DNS) return "host not found";
@@ -26,8 +30,9 @@ export function wsErrorText(state: number): string {
   if (state === WS_ERR_SEND) return "send failed";
   if (state === WS_ERR_RECEIVE) return "connection closed";
   if (state === WS_ERR_PROTOCOL) return "the server did not accept the upgrade";
-  if (state === WS_ERR_URL) return "not a ws:// url";
-  if (state === WS_ERR_TLS) return "wss is not supported";
+  if (state === WS_ERR_URL) return "not a ws:// or wss:// url";
+  if (state === WS_ERR_TLS) return "tls handshake failed";
+  if (state === WS_ERR_CERT) return "certificate not trusted for this host";
   return "websocket failed (" + String(state) + ")";
 }
 

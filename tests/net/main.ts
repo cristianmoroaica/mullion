@@ -1,8 +1,9 @@
 // Exercises the HTTP capability end to end against a real server: status
 // handling, chunked framing, UTF-8 bodies, a body far too large to move over
-// the FFI, request headers, and every failure mode that has its own code.
+// the FFI, request headers, every failure mode that has its own code, and the
+// same again over TLS against a CA minted for the run.
 import { init, quit } from "../../runtime/native.js";
-import { Request, Response, ERR_CONNECT, ERR_TLS, ERR_URL,
+import { Request, Response, ERR_CERT, ERR_CONNECT, ERR_TIMEOUT, ERR_TLS, ERR_URL,
          get, postJson, send, busy, tick } from "../../runtime/http.js";
 import { nowMs } from "../../runtime/native.js";
 
@@ -95,13 +96,6 @@ get("http://127.0.0.1:1/", [], (r: Response) => {
 });
 settle();
 
-// https is rejected rather than silently downgraded to plaintext.
-get("https://example.com/", [], (r: Response) => {
-  ok("https is refused, not downgraded", r.status === ERR_TLS,
-     "status " + String(r.status));
-});
-settle();
-
 get("ftp://example.com/", [], (r: Response) => {
   ok("non-http scheme is refused", r.status === ERR_URL, "status " + String(r.status));
 });
@@ -123,6 +117,98 @@ send(req, 5000, (r: Response) => {
 });
 settle();
 
+// A deadline that passes is its own code: the peer did not close early, we
+// stopped waiting. The worker is still on the socket, so this also exercises
+// the abandon-and-reap path.
+const slow = new Request();
+slow.method = "GET";
+slow.url = base + "/slow";
+send(slow, 300, (r: Response) => {
+  ok("a passed deadline is reported as a timeout", r.status === ERR_TIMEOUT,
+     "status " + String(r.status));
+});
+settle();
+
+// ---- over TLS. The servers hold certificates from a CA minted for this run;
+// SSL_CERT_FILE names that CA, so trust is decided by the same code path as
+// the system store, just against a store of one.
+const tlsPort = process.env["MULLION_TEST_TLS_PORT"];
+if (tlsPort !== undefined && tlsPort.length > 0) {
+  const secure = "https://localhost:" + tlsPort;
+
+  get(secure + "/hello", [], (r: Response) => {
+    ok("https body arrives over a verified session", r.ok && r.body === "hello mullion",
+       "status " + String(r.status) + " [" + r.body + "] " + r.error);
+  });
+  settle();
+
+  // The same certificate carries an IP name; a literal address in the URL is
+  // matched against that rather than against the DNS names.
+  get("https://127.0.0.1:" + tlsPort + "/hello", [], (r: Response) => {
+    ok("an ip literal is matched against the certificate's ip names", r.ok,
+       "status " + String(r.status) + " " + r.error);
+  });
+  settle();
+
+  get(secure + "/big", [], (r: Response) => {
+    ok("a large chunked body arrives whole over https", r.body.length === 300 * 1025,
+       "got " + String(r.body.length));
+  });
+  settle();
+
+  get(secure + "/header", ["X-Probe: secure"], (r: Response) => {
+    ok("request headers are sent over https", r.body === "secure", "[" + r.body + "]");
+  });
+  settle();
+
+  postJson(secure + "/echo", [], "{\"n\":7}", (r: Response) => {
+    const echoed = JSON.parse(r.body) as EchoReply;
+    ok("a post body reaches the server over https", r.ok && echoed.echo.n === 7,
+       "status " + String(r.status) + " [" + r.body + "]");
+  });
+  settle();
+
+  get(secure + "/missing", [], (r: Response) => {
+    ok("a 404 over https is a completed request", r.status === 404 && !r.ok,
+       "status " + String(r.status));
+  });
+  settle();
+
+  // Trust is never optional. A certificate signed by nobody in the store is
+  // refused with the certificate code, not the generic handshake one, so a
+  // caller can say "not trusted" rather than "something went wrong".
+  const rogue = process.env["MULLION_TEST_TLS_ROGUE_PORT"]!;
+  get("https://localhost:" + rogue + "/hello", [], (r: Response) => {
+    ok("a certificate from an unknown ca is refused", r.status === ERR_CERT,
+       "status " + String(r.status) + " " + r.error);
+  });
+  settle();
+
+  // Signed by the trusted CA, but for another name: the chain is fine and the
+  // name is not. Without this check any certificate the CA ever issued would
+  // open any host.
+  const wrong = process.env["MULLION_TEST_TLS_WRONGNAME_PORT"]!;
+  get("https://localhost:" + wrong + "/hello", [], (r: Response) => {
+    ok("a certificate for another name is refused", r.status === ERR_CERT,
+       "status " + String(r.status) + " " + r.error);
+  });
+  settle();
+
+  // https to a port speaking plain http: no certificate was ever presented,
+  // so this is a handshake failure and must not masquerade as a trust one.
+  get("https://127.0.0.1:" + port + "/hello", [], (r: Response) => {
+    ok("a peer not speaking tls is a handshake failure", r.status === ERR_TLS,
+       "status " + String(r.status) + " " + r.error);
+  });
+  settle();
+
+  get("https://127.0.0.1:1/", [], (r: Response) => {
+    ok("a refused https connection is still a connect error", r.status === ERR_CONNECT,
+       "status " + String(r.status));
+  });
+  settle();
+}
+
 quit();
-console.log(String(passed) + " passed, " + String(failed) + " failed");
+console.log("http: " + String(passed) + " passed, " + String(failed) + " failed");
 process.exit(failed === 0 ? 0 : 1);

@@ -543,6 +543,8 @@
   ],
   "system_libraries": [
     "SDL3",
-    "SDL3_ttf"
+    "SDL3_ttf",
+    "ssl",
+    "crypto"
   ]
 }

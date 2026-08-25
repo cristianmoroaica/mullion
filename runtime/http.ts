@@ -7,7 +7,9 @@
 // And the loop must stay non-blocking: requests run on a worker thread and are
 // polled here, so a slow server stalls nothing but its own request.
 //
-// Plain HTTP only. See native/http.c for why TLS is out of scope.
+// http:// and https:// alike. Over https the certificate is verified against
+// the system trust store and the host name in the URL; there is no option to
+// skip either, so a failure of trust is a distinct code rather than a warning.
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { httpBegin, httpPoll, httpClose, nowMs } from "./native.js";
@@ -24,7 +26,15 @@ export const ERR_RECEIVE = -13;
 export const ERR_PARSE = -14;
 export const ERR_FILE = -15;
 export const ERR_URL = -16;
+/** The TLS handshake failed for a reason other than trust: the peer is not
+ *  speaking TLS, or no protocol version is shared. */
 export const ERR_TLS = -17;
+/** The certificate chain is not trusted by the system store, or does not
+ *  name the host in the URL. Nothing downgrades this to a warning. */
+export const ERR_CERT = -18;
+/** The caller's own deadline passed with no answer. Distinct from
+ *  ERR_RECEIVE, which is the peer closing early. */
+export const ERR_TIMEOUT = -19;
 
 export function errorText(status: number): string {
   if (status === ERR_DNS) return "host not found";
@@ -33,8 +43,10 @@ export function errorText(status: number): string {
   if (status === ERR_RECEIVE) return "connection closed early";
   if (status === ERR_PARSE) return "malformed response";
   if (status === ERR_FILE) return "could not write the response body";
-  if (status === ERR_URL) return "not an http:// url";
-  if (status === ERR_TLS) return "https is not supported";
+  if (status === ERR_URL) return "not an http:// or https:// url";
+  if (status === ERR_TLS) return "tls handshake failed";
+  if (status === ERR_CERT) return "certificate not trusted for this host";
+  if (status === ERR_TIMEOUT) return "timed out";
   return "request failed (" + status + ")";
 }
 
@@ -180,7 +192,7 @@ export function tick(): boolean {
 
     const r = new Response();
     if (timedOut && status === HTTP_PENDING) {
-      r.status = ERR_RECEIVE;
+      r.status = ERR_TIMEOUT;
       r.error = "timed out after " + p.timeoutMs + "ms";
     } else if (status < 0) {
       r.status = status;

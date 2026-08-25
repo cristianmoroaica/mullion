@@ -4,8 +4,14 @@
 Serves the cases the client has to get right: a plain body, a 404, an echoed
 POST, a deliberately chunked response, and a body large enough that reading it
 byte-at-a-time would never have been viable.
+
+    server.py PORT [CERT KEY]
+
+With a certificate it serves the same routes over TLS. A client that rejects
+the certificate simply fails its handshake; the server logs nothing and goes on
+to the next connection, so one refused peer cannot wedge the fixture.
 """
-import json, sys
+import json, ssl, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 BIG = ("0123456789abcdef" * 64 + "\n") * 300          # ~308 KB
@@ -38,6 +44,9 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/utf8":      self._send(200, "héllo — ünïcode ✓")
         elif self.path == "/header":
             self._send(200, self.headers.get("X-Probe", "<none>"))
+        elif self.path == "/slow":
+            time.sleep(1.5)                      # longer than the client's deadline
+            self._send(200, "late")
         else:                           self._send(404, "nope")
 
     def do_POST(self):
@@ -53,5 +62,9 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     srv = HTTPServer(("127.0.0.1", port), H)
+    if len(sys.argv) > 3:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     print(srv.server_address[1], flush=True)
     srv.serve_forever()

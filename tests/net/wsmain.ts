@@ -1,7 +1,8 @@
 // The WebSocket client against a real server: handshake, echo, a message far
-// larger than one frame, a burst, a server-initiated ping, and the refusals.
+// larger than one frame, a burst, a server-initiated ping, the refusals, and
+// the same conversation again over TLS.
 import { init, quit, nowMs } from "../../runtime/native.js";
-import { WS_OPEN, WS_CLOSED, WS_ERR_TLS, WS_ERR_URL, WS_ERR_CONNECT,
+import { WS_OPEN, WS_CLOSED, WS_ERR_CERT, WS_ERR_TLS, WS_ERR_URL, WS_ERR_CONNECT,
          busy, close, connect, dropped, send, tick } from "../../runtime/ws.js";
 
 let passed = 0;
@@ -13,7 +14,10 @@ function ok(name: string, cond: boolean, detail: string): void {
 
 init();
 const port = process.env["MULLION_TEST_PORT"]!;
-const url = "ws://127.0.0.1:" + port + "/";
+// MULLION_TEST_TLS makes the port a wss one, so the size-ceiling run below can
+// be repeated over TLS without a second entry point.
+const scheme = process.env["MULLION_TEST_TLS"] !== undefined ? "wss://localhost:" : "ws://127.0.0.1:";
+const url = scheme + port + "/";
 
 function pump(ms: number): void {
   const until = nowMs() + ms;
@@ -45,15 +49,11 @@ if (process.env["MULLION_WS_OVERSIZE"] !== undefined) {
 
   close(hb);
   quit();
-  console.log(String(passed) + " passed, " + String(failed) + " failed");
+  console.log("websocket: " + String(passed) + " passed, " + String(failed) + " failed");
   process.exit(failed === 0 ? 0 : 1);
 }
 
-// ---- refusals happen before any socket is opened
-let tlsState = 0;
-connect("wss://example.com/", [], (t: string) => { }, (st: number) => { tlsState = st; });
-ok("wss is refused, not downgraded", tlsState === WS_ERR_TLS, "state " + String(tlsState));
-
+// ---- a refusal happens before any socket is opened
 let urlState = 0;
 connect("http://example.com/", [], (t: string) => { }, (st: number) => { urlState = st; });
 ok("a non-ws scheme is refused", urlState === WS_ERR_URL, "state " + String(urlState));
@@ -116,6 +116,63 @@ pump(2000);
 ok("a refused connection is reported", deadState === WS_ERR_CONNECT,
    "state " + String(deadState));
 
+// ---- over TLS: the same conversation on a verified session
+const wssPort = process.env["MULLION_TEST_WSS_PORT"];
+if (wssPort !== undefined && wssPort.length > 0) {
+  const wss = "wss://localhost:" + wssPort + "/";
+  const got: string[] = [];
+  let up = false;
+  let down = false;
+  const hs = connect(wss, [], (text: string) => { got.push(text); },
+                     (st: number) => {
+                       if (st === WS_OPEN) up = true;
+                       if (st === WS_CLOSED) down = true;
+                     });
+  pump(2000);
+  ok("the wss handshake completed", up, "never reached open, state " + String(hs));
+
+  send(hs, "hello");
+  pump(1000);
+  ok("a text message round-trips over wss", got.length === 1 && got[0] === "echo:hello",
+     String(got.length) + " messages");
+
+  got.splice(0, got.length);
+  send(hs, "big");
+  pump(3000);
+  ok("a large message arrives whole over wss",
+     got.length === 1 && got[0]!.length === 300000,
+     got.length === 1 ? "length " + String(got[0]!.length) : String(got.length) + " messages");
+
+  got.splice(0, got.length);
+  send(hs, "ping");
+  pump(1500);
+  ok("a server ping over wss is answered", got.length === 1 && got[0] === "pinged",
+     String(got.length) + " messages");
+
+  got.splice(0, got.length);
+  send(hs, "bye");
+  pump(1500);
+  ok("a server close over wss is reported", down, "never saw closed");
+  close(hs);
+
+  // Trust is decided before the upgrade is even attempted.
+  const rogue = process.env["MULLION_TEST_WSS_ROGUE_PORT"]!;
+  let rogueState = 0;
+  connect("wss://localhost:" + rogue + "/", [], (t: string) => { },
+          (st: number) => { rogueState = st; });
+  pump(2000);
+  ok("a wss certificate from an unknown ca is refused", rogueState === WS_ERR_CERT,
+     "state " + String(rogueState));
+
+  // wss to the plain ws port: nothing there speaks TLS.
+  let plainState = 0;
+  connect("wss://127.0.0.1:" + port + "/", [], (t: string) => { },
+          (st: number) => { plainState = st; });
+  pump(2000);
+  ok("wss to a plain ws port is a handshake failure", plainState === WS_ERR_TLS,
+     "state " + String(plainState));
+}
+
 quit();
-console.log(String(passed) + " passed, " + String(failed) + " failed");
+console.log("websocket: " + String(passed) + " passed, " + String(failed) + " failed");
 process.exit(failed === 0 ? 0 : 1);

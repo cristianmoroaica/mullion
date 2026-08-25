@@ -142,21 +142,38 @@ loop, so a slow server stalls only its own request; callbacks fire on the render
 thread between dispatch and paint, exactly where timers fire, so state they
 mutate is painted in the next frame rather than racing it.
 
-Plain HTTP only. That is a boundary, not an omission: the case this exists for is
-a desktop app talking to a helper process on loopback, where a TLS stack buys no
-security and costs a dependency and a certificate story. An `https://` URL is
-**refused with its own error code**, never silently downgraded to plaintext.
+`https://` goes through the same client over TLS. The certificate chain is
+verified against the system trust store and the name in it against the host in
+the URL — a DNS name against the DNS names, a literal address against the IP
+names — with SNI sent for named hosts. There is no option to relax any of this:
+a chain the store does not trust, or a certificate for another name, fails the
+request with its own code (`ERR_CERT`) rather than a warning, and a peer that is
+not speaking TLS at all fails with a different one (`ERR_TLS`). A test that
+needs its own CA points `SSL_CERT_FILE` at it, which is OpenSSL's own
+convention and replaces the store rather than switching verification off.
 
 Failures are distinct codes rather than one generic error, so a caller can tell a
 refused connection from a URL that was never valid, and a `404` — a completed
 request the server answered clearly — from a transport failure.
 
 `native/ws.c` is an RFC 6455 WebSocket client on the same plan: a worker thread
-per socket, messages staged through a file, and `wss://` refused with its own
-code rather than downgraded. Frames are masked as the spec requires; a message
-larger than the ceiling is discarded and counted rather than closing the
-connection, so one pathological payload cannot take down the subscriptions the
-rest of an application is reading. `MULLION_WS_MAX_MSG` moves the ceiling.
+per socket, messages staged through a file, and `wss://` riding the same
+verified TLS session with the same failure codes. Frames are masked as the spec
+requires and the server's `Sec-WebSocket-Accept` is checked; a message larger
+than the ceiling is discarded and counted rather than closing the connection,
+so one pathological payload cannot take down the subscriptions the rest of an
+application is reading. `MULLION_WS_MAX_MSG` moves the ceiling.
+
+Both clients share `native/net.c`, which is where TLS lives. It is OpenSSL 3,
+linked from the system the way SDL is: `libssl.so.3` and `libcrypto.so.3`
+(1.0 MiB and 5.6 MiB on this machine, from the `openssl` package every Linux
+desktop already carries) are runtime dependencies, not shipped bytes. The code
+that drives them is 2 KB of text in the binary. Plain `http://` and `ws://` are
+unchanged for the loopback case and go nowhere near the TLS stack.
+
+`tests/net.sh` mints a CA for the run and stands up servers with a certificate
+it signed, one it signed for the wrong name, and one signed by nobody, so every
+verdict the client can reach is reached deterministically without the network.
 
 `apps/t3/` uses both: it is a native front end for t3code, an Electron app,
 speaking that app's own Effect RPC over the WebSocket. See

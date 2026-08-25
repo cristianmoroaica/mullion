@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Fixture WebSocket server: echo, a large message, a burst, and a server ping."""
-import asyncio, sys, websockets
+"""Fixture WebSocket server: echo, a large message, a burst, and a server ping.
+
+    wsserver.py PORT [CERT KEY]
+
+With a certificate it is the same server over TLS.
+"""
+import asyncio, ssl, sys, websockets
 
 BIG = "x" * 300000
 
@@ -22,7 +27,11 @@ async def handler(ws):
 
 async def main():
     port = int(sys.argv[1])
-    async with websockets.serve(handler, "127.0.0.1", port, max_size=None):
+    ctx = None
+    if len(sys.argv) > 3:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+    async with websockets.serve(handler, "127.0.0.1", port, max_size=None, ssl=ctx):
         await asyncio.Future()
 
 asyncio.run(main())

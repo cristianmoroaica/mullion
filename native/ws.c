@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
-// A WebSocket client (RFC 6455), sized for talking to a helper process on
-// loopback.
+// A WebSocket client (RFC 6455).
 //
 // The shape mirrors native/http.c and for the same reasons: a worker thread
 // owns the socket so the UI never blocks on it, and received messages are
@@ -8,23 +7,19 @@
 // scalar-only returns would otherwise mean one call per byte. Messages here run
 // to hundreds of kilobytes.
 //
-// Plain ws:// only. wss:// is refused rather than silently downgraded.
-//
-// Deliberate omission: the server's Sec-WebSocket-Accept is not verified. That
-// check exists to prove the peer understood the handshake rather than to
-// provide security, and verifying it would mean carrying a SHA-1 implementation
-// for one comparison against a loopback process we just spoke HTTP to. The
-// upgrade is still required to be a 101.
+// ws:// and wss:// both go through net.c; over wss the frames below ride a
+// verified TLS session and nothing else changes. The server's
+// Sec-WebSocket-Accept is checked: it proves the peer completed *this*
+// handshake rather than replaying one, and the SHA-1 it needs comes with the
+// TLS library, so it no longer costs anything to carry.
+
+#include "net.h"
 
 #include <SDL3/SDL.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
+#include <openssl/evp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #define MU_MAX_WS       8
 // A ceiling on one message, so a broken or hostile peer cannot make us allocate
@@ -48,14 +43,8 @@ static size_t ws_max_msg(void) {
 enum {
   MU_WS_CONNECTING = 0,
   MU_WS_OPEN       = 1,
-  MU_WS_CLOSED     = 2,
-  MU_WS_ERR_DNS    = -10,
-  MU_WS_ERR_CONN   = -11,
-  MU_WS_ERR_SEND   = -12,
-  MU_WS_ERR_RECV   = -13,
-  MU_WS_ERR_PROTO  = -14,
-  MU_WS_ERR_URL    = -16,
-  MU_WS_ERR_TLS    = -17
+  MU_WS_CLOSED     = 2
+  // Failures are the shared MU_NET_ERR_* codes from net.h.
 };
 
 typedef struct MuMsg {
@@ -67,9 +56,10 @@ typedef struct MuMsg {
 typedef struct {
   SDL_Thread *th;
   char host[256], port[8], path[1024];
+  int tls;
   char *headers;
 
-  int fd;
+  MuStream st;
   SDL_AtomicInt state;
   SDL_AtomicInt stop;
   SDL_AtomicInt dropped;         // messages refused for exceeding MU_WS_MAX_MSG
@@ -142,19 +132,9 @@ static void b64(const unsigned char *in, size_t n, char *out) {
 
 // --------------------------------------------------------------- framing
 
-static int send_all(int fd, const char *p, size_t n) {
-  size_t sent = 0;
-  while (sent < n) {
-    ssize_t k = send(fd, p + sent, n - sent, MSG_NOSIGNAL);
-    if (k <= 0) return 0;
-    sent += (size_t)k;
-  }
-  return 1;
-}
-
 /** Write one frame. Client frames must be masked -- a server will close the
  *  connection over an unmasked one, which is a confusing way to learn this. */
-static int send_frame(int fd, int opcode, const char *payload, size_t len) {
+static int send_frame(MuStream *st, int opcode, const char *payload, size_t len) {
   unsigned char head[14];
   size_t h = 0;
   head[h++] = (unsigned char)(0x80 | opcode);            // FIN + opcode
@@ -172,7 +152,7 @@ static int send_frame(int fd, int opcode, const char *payload, size_t len) {
     for (int i = 7; i >= 0; i--) head[h++] = (unsigned char)((len >> (i * 8)) & 0xff);
   }
   for (int i = 0; i < 4; i++) head[h++] = mask[i];
-  if (!send_all(fd, (const char *)head, h)) return 0;
+  if (!mu_stream_send(st, head, h)) return 0;
 
   if (len == 0) return 1;
   char buf[4096];
@@ -181,20 +161,88 @@ static int send_frame(int fd, int opcode, const char *payload, size_t len) {
     size_t take = len - off < sizeof(buf) ? len - off : sizeof(buf);
     for (size_t i = 0; i < take; i++)
       buf[i] = (char)((unsigned char)payload[off + i] ^ mask[(off + i) & 3]);
-    if (!send_all(fd, buf, take)) return 0;
+    if (!mu_stream_send(st, buf, take)) return 0;
     off += take;
   }
   return 1;
 }
 
-static int recv_exact(int fd, char *buf, size_t n) {
+/** Bytes that arrived with the handshake response but belong to the frames
+ *  after it. They are served before the socket is read again, so a first frame
+ *  the server sent eagerly is never lost. */
+typedef struct {
+  MuStream *st;
+  SDL_AtomicInt *stop;
+  char buf[16384];
+  size_t have;
+} Reader;
+
+/** Read exactly `n` bytes. Returns 1 when they are in, 0 when the stream
+ *  ended or failed, and -1 only when `idle_ok` is set and the receive timeout
+ *  passed before the first byte -- the moment the worker uses to send what the
+ *  UI has queued. Once a byte of something has arrived the rest is waited for. */
+static int read_exact(Reader *rd, char *out, size_t n, int idle_ok) {
   size_t got = 0;
+  if (rd->have > 0) {
+    size_t take = rd->have < n ? rd->have : n;
+    memcpy(out, rd->buf, take);
+    memmove(rd->buf, rd->buf + take, rd->have - take);
+    rd->have -= take;
+    got = take;
+  }
   while (got < n) {
-    ssize_t k = recv(fd, buf + got, n - got, 0);
+    int k = mu_stream_recv(rd->st, out + got, n - got);
+    if (k == -2) {
+      if (got == 0 && idle_ok) return -1;
+      if (SDL_GetAtomicInt(rd->stop)) return 0;
+      continue;
+    }
     if (k <= 0) return 0;
     got += (size_t)k;
   }
   return 1;
+}
+
+/** Discard `n` bytes of payload we have decided not to keep. */
+static int skip_exact(Reader *rd, size_t n) {
+  char sink[16384];
+  while (n > 0) {
+    size_t want = n < sizeof(sink) ? n : sizeof(sink);
+    if (read_exact(rd, sink, want, 0) != 1) return 0;
+    n -= want;
+  }
+  return 1;
+}
+
+/** The value the server must echo back: base64(SHA-1(key + GUID)). */
+static void accept_for(const char *key, char *out) {
+  static const char GUID[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  char joined[96];
+  snprintf(joined, sizeof(joined), "%s%s", key, GUID);
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned int dl = 0;
+  EVP_Digest(joined, strlen(joined), digest, &dl, EVP_sha1(), NULL);
+  b64(digest, dl, out);
+}
+
+/** Find a header's value in a response head, name matched without case.
+ *  Copies the trimmed value into `out`; returns 0 if the header is absent. */
+static int header_value(const char *head, size_t head_len, const char *name,
+                        char *out, size_t cap) {
+  size_t nl = strlen(name);
+  for (size_t i = 0; i + nl < head_len; i++) {
+    if ((i == 0 || head[i - 1] == '\n') && SDL_strncasecmp(head + i, name, nl) == 0) {
+      const char *v = head + i + nl;
+      const char *end = memchr(v, '\r', head_len - (i + nl));
+      if (!end) end = head + head_len;
+      while (v < end && *v == ' ') v++;
+      size_t vl = (size_t)(end - v);
+      if (vl >= cap) vl = cap - 1;
+      memcpy(out, v, vl); out[vl] = '\0';
+      return 1;
+    }
+  }
+  return 0;
 }
 
 // ------------------------------------------------------------------ worker
@@ -205,34 +253,23 @@ static int flush_outgoing(MuWs *s) {
     MuMsg *m = queue_pop(&s->out_head, &s->out_tail);
     SDL_UnlockMutex(s->lock);
     if (!m) return 1;
-    int ok = send_frame(s->fd, 0x1, m->data, m->len);   // text
+    int ok = send_frame(&s->st, 0x1, m->data, m->len);   // text
     SDL_free(m->data); SDL_free(m);
     if (!ok) return 0;
   }
 }
 
+static int fail(MuWs *s, int code) {
+  mu_stream_close(&s->st);
+  SDL_SetAtomicInt(&s->state, code);
+  return 0;
+}
+
 static int worker(void *data) {
   MuWs *s = (MuWs *)data;
 
-  struct addrinfo hints, *res = NULL;
-  memset(&hints, 0, sizeof(hints));
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(s->host, s->port, &hints, &res) != 0 || !res) {
-    SDL_SetAtomicInt(&s->state, MU_WS_ERR_DNS); return 0;
-  }
-  int fd = -1;
-  for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-    fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-    if (fd < 0) continue;
-    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
-    close(fd); fd = -1;
-  }
-  freeaddrinfo(res);
-  if (fd < 0) { SDL_SetAtomicInt(&s->state, MU_WS_ERR_CONN); return 0; }
-  int one = 1;
-  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  s->fd = fd;
+  int rc = mu_stream_connect(&s->st, s->host, s->port, s->tls);
+  if (rc != 0) { SDL_SetAtomicInt(&s->state, rc); return 0; }
 
   unsigned char nonce[16];
   for (int i = 0; i < 16; i++) nonce[i] = (unsigned char)(SDL_rand(256));
@@ -245,35 +282,41 @@ static int worker(void *data) {
                     "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
                     "Sec-WebSocket-Version: 13\r\n%s\r\n",
                     s->path, s->host, key, s->headers ? s->headers : "");
-  if (hn <= 0 || (size_t)hn >= sizeof(head) || !send_all(fd, head, (size_t)hn)) {
-    close(fd); SDL_SetAtomicInt(&s->state, MU_WS_ERR_SEND); return 0;
-  }
+  if (hn <= 0 || (size_t)hn >= sizeof(head) || !mu_stream_send(&s->st, head, (size_t)hn))
+    return fail(s, MU_NET_ERR_SEND);
 
   // Read the handshake response. Anything already buffered past the blank line
   // is the first frame and must not be dropped.
-  char buf[16384];
-  size_t have = 0;
+  Reader rd;
+  rd.st = &s->st;
+  rd.stop = &s->stop;
+  rd.have = 0;
   char *sep = NULL;
-  while ((sep = (char *)memmem(buf, have, "\r\n\r\n", 4)) == NULL) {
-    if (have >= sizeof(buf)) { close(fd); SDL_SetAtomicInt(&s->state, MU_WS_ERR_PROTO); return 0; }
-    ssize_t k = recv(fd, buf + have, sizeof(buf) - have, 0);
-    if (k <= 0) { close(fd); SDL_SetAtomicInt(&s->state, MU_WS_ERR_RECV); return 0; }
-    have += (size_t)k;
+  while ((sep = (char *)memmem(rd.buf, rd.have, "\r\n\r\n", 4)) == NULL) {
+    if (rd.have >= sizeof(rd.buf)) return fail(s, MU_NET_ERR_PROTO);
+    int k = mu_stream_recv(&s->st, rd.buf + rd.have, sizeof(rd.buf) - rd.have);
+    if (k <= 0) return fail(s, MU_NET_ERR_RECV);
+    rd.have += (size_t)k;
   }
   int status = 0;
-  if (sscanf(buf, "HTTP/1.%*d %d", &status) != 1 || status != 101) {
-    close(fd); SDL_SetAtomicInt(&s->state, MU_WS_ERR_PROTO); return 0;
-  }
-  size_t head_len = (size_t)(sep - buf) + 4;
-  size_t carry = have - head_len;
-  memmove(buf, buf + head_len, carry);
+  if (sscanf(rd.buf, "HTTP/1.%*d %d", &status) != 1 || status != 101)
+    return fail(s, MU_NET_ERR_PROTO);
+  size_t head_len = (size_t)(sep - rd.buf) + 4;
+
+  char expected[32], got[64];
+  accept_for(key, expected);
+  if (!header_value(rd.buf, head_len, "sec-websocket-accept:", got, sizeof(got)) ||
+      strcmp(got, expected) != 0)
+    return fail(s, MU_NET_ERR_PROTO);
+
+  memmove(rd.buf, rd.buf + head_len, rd.have - head_len);
+  rd.have -= head_len;
 
   SDL_SetAtomicInt(&s->state, MU_WS_OPEN);
 
   // Frame loop. The socket gets a short timeout so outgoing messages queued by
   // the UI thread go out promptly even while nothing is arriving.
-  struct timeval tv; tv.tv_sec = 0; tv.tv_usec = 50000;
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  mu_stream_set_timeout(&s->st, 50);
 
   char *msg = NULL;                 // accumulates across continuation frames
   size_t msg_len = 0;
@@ -286,13 +329,9 @@ static int worker(void *data) {
     if (!flush_outgoing(s)) break;
 
     unsigned char h2[2];
-    if (carry >= 2) { memcpy(h2, buf, 2); memmove(buf, buf + 2, carry - 2); carry -= 2; }
-    else {
-      ssize_t k = recv(fd, (char *)h2, 2, MSG_WAITALL);
-      if (k == 0) break;
-      if (k < 0) continue;                     // timeout: loop to flush and re-check stop
-      if (k != 2) break;
-    }
+    int r = read_exact(&rd, (char *)h2, 2, 1);
+    if (r < 0) continue;                       // idle: loop to flush and re-check stop
+    if (r == 0) break;
     int fin = (h2[0] & 0x80) != 0;
     int opcode = h2[0] & 0x0f;
     int masked = (h2[1] & 0x80) != 0;
@@ -300,28 +339,21 @@ static int worker(void *data) {
 
     if (len == 126) {
       unsigned char e[2];
-      if (!recv_exact(fd, (char *)e, 2)) break;
+      if (read_exact(&rd, (char *)e, 2, 0) != 1) break;
       len = ((size_t)e[0] << 8) | e[1];
     } else if (len == 127) {
       unsigned char e[8];
-      if (!recv_exact(fd, (char *)e, 8)) break;
+      if (read_exact(&rd, (char *)e, 8, 0) != 1) break;
       len = 0;
       for (int i = 0; i < 8; i++) len = (len << 8) | e[i];
     }
     unsigned char mask[4];
-    if (masked && !recv_exact(fd, (char *)mask, 4)) break;
+    if (masked && read_exact(&rd, (char *)mask, 4, 0) != 1) break;
 
     if (len > max_msg || msg_len + len > max_msg) {
       // Drain and discard: the frames are already on the wire, and leaving them
       // there would desynchronise every message that follows.
-      char sink[16384];
-      size_t left = len;
-      int ok = 1;
-      while (left > 0 && ok) {
-        size_t want = left < sizeof(sink) ? left : sizeof(sink);
-        ok = recv_exact(fd, sink, want);
-        left -= want;
-      }
+      int ok = skip_exact(&rd, len);
       SDL_free(msg); msg = NULL; msg_len = 0; msg_cap = 0;
       SDL_SetAtomicInt(&s->dropped, SDL_GetAtomicInt(&s->dropped) + 1);
       if (!ok) break;
@@ -330,15 +362,7 @@ static int worker(void *data) {
     }
     if (skipping) {
       // A continuation of a message we already gave up on.
-      char sink[16384];
-      size_t left = len;
-      int ok = 1;
-      while (left > 0 && ok) {
-        size_t want = left < sizeof(sink) ? left : sizeof(sink);
-        ok = recv_exact(fd, sink, want);
-        left -= want;
-      }
-      if (!ok) break;
+      if (!skip_exact(&rd, len)) break;
       if (fin) skipping = 0;
       continue;
     }
@@ -347,14 +371,14 @@ static int worker(void *data) {
     if (len > 0) {
       payload = (char *)SDL_malloc(len);
       if (!payload) break;
-      if (!recv_exact(fd, payload, len)) { SDL_free(payload); break; }
+      if (read_exact(&rd, payload, len, 0) != 1) { SDL_free(payload); break; }
       if (masked)
         for (size_t i = 0; i < len; i++)
           payload[i] = (char)((unsigned char)payload[i] ^ mask[i & 3]);
     }
 
     if (opcode == 0x9) {                        // ping -> pong with the same body
-      send_frame(fd, 0xa, payload ? payload : "", len);
+      send_frame(&s->st, 0xa, payload ? payload : "", len);
       SDL_free(payload);
       continue;
     }
@@ -393,9 +417,8 @@ static int worker(void *data) {
   }
 
   SDL_free(msg);
-  send_frame(fd, 0x8, "", 0);
-  close(fd);
-  s->fd = -1;
+  send_frame(&s->st, 0x8, "", 0);
+  mu_stream_close(&s->st);
   int st = SDL_GetAtomicInt(&s->state);
   if (st >= 0) SDL_SetAtomicInt(&s->state, MU_WS_CLOSED);
   return 0;
@@ -407,28 +430,23 @@ static int worker(void *data) {
 int mu_ws_open(const uint8_t *url, size_t url_len,
                const uint8_t *headers, size_t headers_len) {
   char u[2048];
-  if (url_len >= sizeof(u)) return MU_WS_ERR_URL;
+  if (url_len >= sizeof(u)) return MU_NET_ERR_URL;
   memcpy(u, url, url_len); u[url_len] = '\0';
 
-  if (SDL_strncasecmp(u, "wss://", 6) == 0) return MU_WS_ERR_TLS;
-  if (SDL_strncasecmp(u, "ws://", 5) != 0) return MU_WS_ERR_URL;
-
-  char *hostport = u + 5;
-  char pathbuf[1024];
-  char *slash = strchr(hostport, '/');
-  if (slash) { SDL_strlcpy(pathbuf, slash, sizeof(pathbuf)); *slash = '\0'; }
-  else SDL_strlcpy(pathbuf, "/", sizeof(pathbuf));
-  char portbuf[8] = "80";
-  char *colon = strrchr(hostport, ':');
-  if (colon) { SDL_strlcpy(portbuf, colon + 1, sizeof(portbuf)); *colon = '\0'; }
+  char hostbuf[256], portbuf[8], pathbuf[1024];
+  int tls = 0;
+  int rc = mu_url_parse(u, "ws", "wss", hostbuf, sizeof(hostbuf),
+                        portbuf, sizeof(portbuf), pathbuf, sizeof(pathbuf), &tls);
+  if (rc != 0) return rc;
 
   for (int i = 0; i < MU_MAX_WS; i++) {
     MuWs *s = &g_ws[i];
     if (s->used) continue;
     int gen = (s->gen + 1) & 0x7ffff;
     memset(s, 0, sizeof(*s));
-    s->used = 1; s->gen = gen; s->fd = -1;
-    SDL_strlcpy(s->host, hostport, sizeof(s->host));
+    s->used = 1; s->gen = gen; s->tls = tls;
+    s->st.fd = -1; s->st.ssl = NULL;
+    SDL_strlcpy(s->host, hostbuf, sizeof(s->host));
     SDL_strlcpy(s->port, portbuf, sizeof(s->port));
     SDL_strlcpy(s->path, pathbuf, sizeof(s->path));
     if (headers_len > 0) {
@@ -442,7 +460,7 @@ int mu_ws_open(const uint8_t *url, size_t url_len,
     s->th = SDL_CreateThread(worker, "mu_ws", s);
     if (!s->th) {
       SDL_free(s->headers); SDL_DestroyMutex(s->lock); s->used = 0;
-      return MU_WS_ERR_CONN;
+      return MU_NET_ERR_CONN;
     }
     return ws_pack(i, gen);
   }
