@@ -138,6 +138,26 @@ limit is no longer multiplied by the number of scripts covered, but memory still
 is: every fallback is a separate `TTF_Font` at every size, so apps should opt in
 only to the scripts they actually render.
 
+Colour emoji come from a face with no outlines at all: Noto Color Emoji ships
+one 128-pixel bitmap strike, and a rasteriser can only draw that strike at 128
+pixels. Such a face is never handed to SDL_ttf's own fallback chain, which would
+draw it at the strike size whatever was asked. Instead a run is cut wherever the
+face changes, and each bitmap slice is drawn at the strike size, shrunk to the
+primary font's pixel size by halving down and resampling once (a box filter, so
+nothing sparkles), and set with its baseline on the primary's. Modifiers stay
+with what they modify: a skin tone, a joiner, a variation selector or a flag
+tag letter never begins a slice, and wrapping never cuts inside one. Width and
+fit are computed from the same slicing the painter uses, so the advance layout
+plans for is the advance drawn, and a run the primary chain covers on its own
+takes the single SDL_ttf call it always did. Any face that scales — an outline
+symbol font, CJK — is preferred to a bitmap one for a code point both have.
+
+What this covers is what FreeType can rasterise: outline faces and bitmap-strike
+(CBDT, sbix) colour faces. Colour fonts built from SVG tables or COLRv1 paint
+graphs have no rasteriser here; a font that ships only those draws its glyphs
+as tofu, or not at all. A monochrome bitmap-only face takes the same scaled
+path and is tinted with the text colour.
+
 ## Networking
 
 `native/http.c` is an asynchronous HTTP/1.1 client. Two constraints shaped it.
@@ -308,7 +328,7 @@ Present: flex layout (one axis per container, grow, shrink, gap, padding, alignm
 absolute positioning with z-order and opacity, clipping, scroll containers with
 wheel and carried offsets, hit testing, hover, press, focus and tab order, text
 input with selection and clipboard, caret movement, wrapped and measured text
-with optional font fallback, PNG, JPEG, GIF and WebP images with fill/contain/cover, several
+with optional font fallback, colour emoji scaled to the line, PNG, JPEG, GIF and WebP images with fill/contain/cover, several
 top-level windows from one process, timers and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
 the desktop file chooser and file drops.

@@ -89,9 +89,15 @@ typedef struct {
 // Fallback faces are owned by their primary font after they are attached. They
 // remain live for SDL_ttf's fallback chain, but no longer consume app-visible
 // handle slots of their own.
+//
+// A face that is not scalable -- a colour-emoji font, which carries fixed
+// bitmap strikes -- is kept out of SDL_ttf's chain: SDL_ttf would draw it at
+// the strike size no matter what was asked for. Those faces are marked
+// `bitmap` and the text path below scales their runs by hand.
 typedef struct MuFallback {
   TTF_Font          *f;
   struct MuFallback *next;
+  int                bitmap;
 } MuFallback;
 
 typedef struct {
@@ -100,6 +106,8 @@ typedef struct {
   int         gen;
   int         used;
   int         line_height;
+  int         size;        // pixel size the face was opened at
+  int         bitmaps;     // how many fallbacks need the scaled path
 } MuFont;
 
 // One rasterised run of text, keyed by (font, colour, string). Runs are re-drawn
@@ -288,6 +296,8 @@ int mu_font_open(const uint8_t *name, size_t len, int size_pt) {
     if (!s->f) return MU_ERR_PLATFORM;
     s->fallbacks = NULL;
     s->line_height = TTF_GetFontHeight(s->f);
+    s->size = size_pt;
+    s->bitmaps = 0;
     s->used = 1;
     s->gen++;
     return mu_pack(i, s->gen);
@@ -302,13 +312,16 @@ int mu_font_open(const uint8_t *name, size_t len, int size_pt) {
 static int font_adopt_fallback(MuFont *primary, TTF_Font *fallback) {
   MuFallback *owned = (MuFallback *)SDL_malloc(sizeof(*owned));
   if (!owned) return MU_ERR_PLATFORM;
-  if (!TTF_AddFallbackFont(primary->f, fallback)) {
+  int bitmap = !TTF_FontIsScalable(fallback);
+  if (!bitmap && !TTF_AddFallbackFont(primary->f, fallback)) {
     SDL_free(owned);
     return MU_ERR_PLATFORM;
   }
   owned->f = fallback;
+  owned->bitmap = bitmap;
   owned->next = primary->fallbacks;
   primary->fallbacks = owned;
+  if (bitmap) primary->bitmaps++;
   return MU_OK;
 }
 
@@ -368,6 +381,7 @@ static void font_release(MuFont *s, int font) {
   }
   TTF_CloseFont(s->f);
   s->fallbacks = NULL;
+  s->bitmaps = 0;
   s->used = 0;
   s->f = NULL;
   s->line_height = 0;
@@ -380,26 +394,173 @@ int mu_font_close(int font) {
   return MU_OK;
 }
 
+// ------------------------------------------------------------ text slices
+
+// Bytes of the code point at `i`, decoded into `*cp`. Malformed input decodes
+// byte by byte rather than failing: a run is measured and drawn as a whole,
+// so the slicer only needs to agree with itself on where slices begin.
+static size_t utf8_next(const uint8_t *t, size_t len, size_t i, Uint32 *cp) {
+  uint8_t c = t[i];
+  if (c < 0x80) { *cp = c; return 1; }
+  size_t n = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 1;
+  if (i + n > len) n = len - i;
+  Uint32 v = (n == 4) ? (c & 7u) : (n == 3) ? (c & 15u) : (n == 2) ? (c & 31u) : c;
+  for (size_t k = 1; k < n; k++) v = (v << 6) | (t[i + k] & 0x3Fu);
+  *cp = v;
+  return n;
+}
+
+// Code points that modify what came before them and must stay on the same
+// face as it: zero-width joiner, variation selectors, skin tones, the keycap
+// enclosure, flag tag letters and combining marks.
+static int cp_attaches(Uint32 cp) {
+  return cp == 0x200D || cp == 0xFE0E || cp == 0xFE0F || cp == 0x20E3 ||
+         (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0020 && cp <= 0xE007F) ||
+         (cp >= 0x0300 && cp <= 0x036F);
+}
+
+// The bitmap face that draws `cp`, or NULL when the primary chain has it.
+// SDL_ttf answers for the primary and every scalable fallback at once, so a
+// scalable face always wins over a bitmap one for the same code point.
+static TTF_Font *bitmap_face_for(MuFont *s, Uint32 cp) {
+  if (TTF_FontHasGlyph(s->f, cp)) return NULL;
+  for (MuFallback *fb = s->fallbacks; fb; fb = fb->next)
+    if (fb->bitmap && TTF_FontHasGlyph(fb->f, cp)) return fb->f;
+  return NULL;
+}
+
+// A slice of a run and the face that draws it.
+typedef struct {
+  size_t    start, len;
+  TTF_Font *face;
+  int       bitmap;
+} MuSeg;
+
+// Cut a run wherever the face changes. Returns the slice count, or 0 when the
+// whole run belongs to the primary chain -- the common case, which then takes
+// the same single-call SDL_ttf path it always has. Pure ASCII skips the walk.
+static int split_run(MuFont *s, const uint8_t *t, size_t len, MuSeg **out) {
+  if (!s->bitmaps) return 0;
+  int ascii = 1;
+  for (size_t i = 0; i < len; i++) if (t[i] >= 0x80) { ascii = 0; break; }
+  if (ascii) return 0;
+
+  int cap = 8, n = 0;
+  MuSeg *segs = (MuSeg *)SDL_malloc(sizeof(MuSeg) * (size_t)cap);
+  if (!segs) return 0;
+  TTF_Font *cur = NULL;
+  for (size_t i = 0; i < len;) {
+    Uint32 cp;
+    size_t nb = utf8_next(t, len, i, &cp);
+    TTF_Font *face = (n && cp_attaches(cp)) ? cur : bitmap_face_for(s, cp);
+    if (!n || face != cur) {
+      if (n == cap) {
+        MuSeg *more = (MuSeg *)SDL_realloc(segs, sizeof(MuSeg) * (size_t)cap * 2);
+        if (!more) { SDL_free(segs); return 0; }
+        segs = more; cap *= 2;
+      }
+      segs[n].start = i; segs[n].len = 0;
+      segs[n].face = face ? face : s->f;
+      segs[n].bitmap = face != NULL;
+      n++;
+      cur = face;
+    }
+    segs[n - 1].len += nb;
+    i += nb;
+  }
+  if (n == 1 && !segs[0].bitmap) { SDL_free(segs); return 0; }
+  *out = segs;
+  return n;
+}
+
+// A bitmap strike is drawn at its own pixel size, which for a colour-emoji
+// font is 128 or so. Scaling by the ratio of the requested size to the
+// strike's height maps the fallback's em onto the primary's, so an emoji is
+// as tall as the text around it, not as tall as the file.
+static float bitmap_scale(const MuFont *s, TTF_Font *face) {
+  int h = TTF_GetFontHeight(face);
+  if (h <= 0) return 1.0f;
+  float k = (float)s->size / (float)h;
+  float cap = (float)s->line_height / (float)h;   // never taller than the line box
+  return k < cap ? k : cap;
+}
+
+// The advance of the first `len` bytes of a slice, in the primary's pixels.
+// Measure and paint both come here, so a scaled emoji is exactly as wide on
+// screen as layout was told it would be.
+static int seg_width(const MuFont *s, const MuSeg *g, const uint8_t *t, size_t len) {
+  if (!len) return 0;
+  int w = 0, h = 0;
+  if (!TTF_GetStringSize(g->face, (const char *)(t + g->start), len, &w, &h)) return 0;
+  if (g->bitmap) w = (int)SDL_lroundf((float)w * bitmap_scale(s, g->face));
+  return w;
+}
+
 // Measure without rasterising. Layout runs every frame and must not pay for
 // texture uploads just to learn how wide a label is.
 int mu_text_width(int font, const uint8_t *text, size_t len) {
   MuFont *s = font_of(font);
   if (!s) return MU_ERR_HANDLE;
   if (!text || !len) return 0;
+  MuSeg *segs = NULL;
+  int n = split_run(s, text, len, &segs);
+  if (n) {
+    int total = 0;
+    for (int i = 0; i < n; i++) total += seg_width(s, &segs[i], text, segs[i].len);
+    SDL_free(segs);
+    return total;
+  }
   int w = 0, h = 0;
   if (!TTF_GetStringSize(s->f, (const char *)text, len, &w, &h)) return MU_ERR_PLATFORM;
   return w;
 }
 
-// How many bytes of `text` fit within `max_w` pixels — the primitive the layout
+// How many bytes of `text` fit within `max_w` pixels -- the primitive the layout
 // engine needs for wrapping and ellipsis, done natively so TS never walks UTF-8.
 int mu_text_fit(int font, const uint8_t *text, size_t len, int max_w) {
   MuFont *s = font_of(font);
   if (!s) return MU_ERR_HANDLE;
   if (!text || !len) return 0;
-  int w = 0;
+  MuSeg *segs = NULL;
+  int n = split_run(s, text, len, &segs);
+  if (!n) {
+    int w = 0;
+    size_t fit = 0;
+    if (!TTF_MeasureString(s->f, (const char *)text, len, max_w, &w, &fit)) return MU_ERR_PLATFORM;
+    return (int)fit;
+  }
   size_t fit = 0;
-  if (!TTF_MeasureString(s->f, (const char *)text, len, max_w, &w, &fit)) return MU_ERR_PLATFORM;
+  int left = max_w;
+  for (int i = 0; i < n; i++) {
+    const MuSeg *g = &segs[i];
+    int w = seg_width(s, g, text, g->len);
+    if (w <= left) { fit = g->start + g->len; left -= w; continue; }
+    if (left <= 0) break;          // SDL_ttf reads a zero limit as "no limit"
+    if (!g->bitmap) {
+      int mw = 0;
+      size_t part = 0;
+      if (TTF_MeasureString(g->face, (const char *)(text + g->start), g->len, left, &mw, &part))
+        fit = g->start + part;
+      break;
+    }
+    // A scaled slice is cut between clusters: a modifier never starts a line.
+    size_t j = 0;
+    while (j < g->len) {
+      Uint32 cp;
+      size_t nb = utf8_next(text, g->start + g->len, g->start + j, &cp);
+      size_t k = j + nb;
+      while (k < g->len) {
+        size_t nk = utf8_next(text, g->start + g->len, g->start + k, &cp);
+        if (!cp_attaches(cp)) break;
+        k += nk;
+      }
+      if (seg_width(s, g, text, k) > left) break;
+      fit = g->start + k;
+      j = k;
+    }
+    break;
+  }
+  SDL_free(segs);
   return (int)fit;
 }
 
@@ -460,6 +621,92 @@ static MuText *text_cache_slot(size_t need) {
   return lru;
 }
 
+// Straight alpha back out of premultiplied pixels, for a surface the renderer
+// will blend the ordinary way.
+static void unpremultiply(SDL_Surface *s) {
+  for (int y = 0; y < s->h; y++) {
+    Uint32 *p = (Uint32 *)((Uint8 *)s->pixels + (size_t)y * (size_t)s->pitch);
+    for (int x = 0; x < s->w; x++) {
+      Uint32 v = p[x], a = v >> 24;
+      if (a == 0 || a == 255) continue;
+      Uint32 r = ((v >> 16) & 255u) * 255u / a, g = ((v >> 8) & 255u) * 255u / a, b = (v & 255u) * 255u / a;
+      if (r > 255) r = 255;
+      if (g > 255) g = 255;
+      if (b > 255) b = 255;
+      p[x] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+  }
+}
+
+// Shrink a rendered strike to `w` x `h`. Halving with a linear filter averages
+// exact 2x2 blocks, so stepping down by halves until within a factor of two
+// and then resampling once is a box filter in all but name -- a straight
+// 128-to-16 bilinear pass would keep one pixel in sixty-four and sparkle.
+// Colour is premultiplied first so transparent pixels never bleed their
+// (meaningless) colour into the edges. Takes ownership of `src`.
+static SDL_Surface *shrink_strike(SDL_Surface *src, int w, int h) {
+  SDL_PremultiplySurfaceAlpha(src, false);
+  SDL_Surface *cur = src;
+  while (cur->w >= 2 * w && cur->h >= 2 * h) {
+    SDL_Surface *half = SDL_ScaleSurface(cur, cur->w / 2, cur->h / 2, SDL_SCALEMODE_LINEAR);
+    if (!half) break;
+    SDL_DestroySurface(cur);
+    cur = half;
+  }
+  SDL_Surface *out = SDL_ScaleSurface(cur, w, h, SDL_SCALEMODE_LINEAR);
+  SDL_DestroySurface(cur);
+  if (out) unpremultiply(out);
+  return out;
+}
+
+// Rasterise one run. A run the primary chain covers is one SDL_ttf call, as
+// before. A run with bitmap slices is composed by hand: each slice is drawn
+// by its own face, bitmap slices are shrunk to the primary's size and set
+// with their baseline on the primary's, and all of them land in one surface
+// the height of the line box, at the advances layout measured.
+static SDL_Surface *render_run(MuFont *fs, const uint8_t *text, size_t len, SDL_Color fg) {
+  MuSeg *segs = NULL;
+  int n = split_run(fs, text, len, &segs);
+  if (!n) return TTF_RenderText_Blended(fs->f, (const char *)text, len, fg);
+
+  int H = fs->line_height > 0 ? fs->line_height : 1, W = 0;
+  int *adv = (int *)SDL_malloc(sizeof(int) * (size_t)n);
+  if (!adv) { SDL_free(segs); return NULL; }
+  for (int i = 0; i < n; i++) { adv[i] = seg_width(fs, &segs[i], text, segs[i].len); W += adv[i]; }
+
+  SDL_Surface *out = SDL_CreateSurface(W > 0 ? W : 1, H, SDL_PIXELFORMAT_ARGB8888);
+  if (!out) { SDL_free(adv); SDL_free(segs); return NULL; }
+  SDL_FillSurfaceRect(out, NULL, 0);
+
+  int x = 0;
+  for (int i = 0; i < n; i++) {
+    const MuSeg *g = &segs[i];
+    if (adv[i] <= 0) continue;
+    SDL_Surface *part = TTF_RenderText_Blended(g->face, (const char *)(text + g->start), g->len, fg);
+    if (!part) { x += adv[i]; continue; }
+    int y = 0;
+    if (g->bitmap) {
+      float k = bitmap_scale(fs, g->face);
+      int sh = (int)SDL_lroundf((float)part->h * k);
+      if (sh > H) sh = H;
+      if (sh < 1) sh = 1;
+      part = shrink_strike(part, adv[i], sh);
+      if (!part) { x += adv[i]; continue; }
+      y = TTF_GetFontAscent(fs->f) - (int)SDL_lroundf((float)TTF_GetFontAscent(g->face) * k);
+      if (y + sh > H) y = H - sh;
+      if (y < 0) y = 0;
+    }
+    SDL_SetSurfaceBlendMode(part, SDL_BLENDMODE_NONE);   // copy alpha, do not blend it
+    SDL_Rect dst = { x, y, part->w, part->h };
+    SDL_BlitSurface(part, NULL, out, &dst);
+    SDL_DestroySurface(part);
+    x += adv[i];
+  }
+  SDL_free(adv);
+  SDL_free(segs);
+  return out;
+}
+
 static MuText *text_cache_get(MuWin *ws, int win, int font, MuFont *fs,
                               const uint8_t *text, size_t len, Uint32 colour) {
   Uint64 h = hash_run(text, len, font, colour);
@@ -474,7 +721,7 @@ static MuText *text_cache_get(MuWin *ws, int win, int font, MuFont *fs,
   g_cache_misses++;
 
   SDL_Color fg = { (Uint8)(colour >> 16), (Uint8)(colour >> 8), (Uint8)colour, (Uint8)(colour >> 24) };
-  SDL_Surface *surf = TTF_RenderText_Blended(fs->f, (const char *)text, len, fg);
+  SDL_Surface *surf = render_run(fs, text, len, fg);
   if (!surf) return NULL;
   SDL_Texture *tex = SDL_CreateTextureFromSurface(ws->r, surf);
   int tw = surf->w, th = surf->h;

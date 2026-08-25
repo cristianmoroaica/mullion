@@ -32,6 +32,10 @@ echo "images"
 ./tests/images.sh || status=1
 
 echo
+echo "emoji"
+./tests/emoji.sh || status=1
+
+echo
 ./tests/net.sh || status=1
 
 echo

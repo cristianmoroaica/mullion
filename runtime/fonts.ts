@@ -12,8 +12,8 @@ import {
   textWidth
 } from "./native.js";
 
-const REGULAR = "LiberationSans-Regular.ttf";
-const BOLD = "LiberationSans-Bold.ttf";
+let regularFace = "LiberationSans-Regular.ttf";
+let boldFace = "LiberationSans-Bold.ttf";
 
 // Faces chained behind every size so glyphs the Latin font lacks still render.
 //
@@ -24,13 +24,26 @@ const BOLD = "LiberationSans-Bold.ttf";
 // script it will never draw.
 let fallbacks: string[] = [];
 
+/** Select the application's primary regular and emphasized faces. Paths may be
+ *  absolute, while bare filenames are resolved through the native system-font
+ *  search. Call this before the first measurement or render. */
+export function useFaces(regular: string, bold: string): void {
+  if (regular.length > 0) regularFace = regular;
+  if (bold.length > 0) boldFace = bold;
+}
+
 /** Call before the first `get()`; faces already open are not retro-fitted. */
 export function useFallbacks(paths: string[]): void { fallbacks = paths; }
 
-/** The system CJK + symbol faces, for apps that actually need them. */
+/**
+ * The system CJK, symbol and colour-emoji faces, for apps that actually need
+ * them. The emoji face is a bitmap strike; native scales its runs to the
+ * requested size and baseline, so it can sit at any size in this list.
+ */
 export const SYSTEM_FALLBACKS: string[] = [
   "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-  "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf"
+  "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+  "/usr/share/fonts/noto/NotoColorEmoji.ttf"
 ];
 
 class Entry {
@@ -55,7 +68,7 @@ export function setScale(s: number): void {
 
 function open(size: number, bold: boolean): Entry {
   const px = Math.round(size * scale);
-  const handle = fontOpen(bold ? BOLD : REGULAR, px);
+  const handle = fontOpen(bold ? boldFace : regularFace, px);
   for (let i = 0; i < fallbacks.length; i++) {
     // A missing fallback is not fatal — it only means rarer glyphs come out as
     // tofu, which is better than refusing to start.
