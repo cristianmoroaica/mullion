@@ -23,6 +23,10 @@ export type ShellProject = {
 
 export type ModelSelection = { instanceId: string; model: string };
 
+/** The provider session behind a thread. `status` is what tells the list which
+ *  threads are working right now, without opening any of them. */
+export type Session = { status: string; providerName: string };
+
 /** A thread as the shell knows it: everything the list needs and no message
  *  bodies. The flags are what let the list show which threads are waiting on
  *  the user without opening any of them. */
@@ -34,6 +38,11 @@ export type ShellThread = {
   runtimeMode: string;
   interactionMode: string;
   modelSelection: ModelSelection;
+  /** Null for four of the 118 threads on the machine this was built against.
+   *  The read model is honest about work that has no branch or no live session,
+   *  and a checked cast is all-or-nothing, so the nulls are in the type. */
+  branch: string | null;
+  session: Session | null;
   hasPendingApprovals: boolean;
   hasPendingUserInput: boolean;
 };
@@ -43,6 +52,18 @@ export type Shell = {
   updatedAt: string;
   projects: ShellProject[];
   threads: ShellThread[];
+};
+
+/** Something the agent did, as opposed to said: a tool call, a compaction, a
+ *  subagent starting. Only the fields every activity carries are declared --
+ *  `payload` differs by kind and `sequence` is missing from a few -- because a
+ *  checked cast is all-or-nothing and one absent key rejects the whole thread. */
+export type Activity = {
+  id: string;
+  tone: string;
+  kind: string;
+  summary: string;
+  createdAt: string;
 };
 
 export type Message = {
@@ -64,7 +85,9 @@ export type ThreadDetail = {
   runtimeMode: string;
   interactionMode: string;
   modelSelection: ModelSelection;
+  branch: string | null;
   messages: Message[];
+  activities: Activity[];
 };
 
 export type ThreadItem = { kind: string; snapshot: { thread: ThreadDetail } };

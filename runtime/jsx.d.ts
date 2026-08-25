@@ -77,6 +77,11 @@ interface BaseProps {
 
 interface BoxProps extends BaseProps {
   children?: MullionElement | MullionElement[];
+  /** Makes the box a click target. A row that holds a title, a timestamp and a
+   *  status dot is one thing to press, which `<button>` cannot express: its
+   *  child is a single string. Give it a `key` so press state survives a
+   *  re-render, exactly as a button needs one. */
+  onClick?: () => void;
 }
 
 /** Interactive controls must carry a key: the arena is rebuilt every render, so

@@ -41,6 +41,18 @@ export function box(style: Style, key: string, children: number[]): number {
   return attach(current.create(TAG_BOX, style), key, children);
 }
 
+/** A box that is also a click target. Dispatch keys off the handler rather than
+ *  the tag, so this needs nothing from the event layer -- and it is what lets a
+ *  row hold a title, a timestamp and a status dot yet still be one thing to
+ *  press, which `<button>` cannot express because its child is a single string. */
+export function pressable(style: Style, key: string, children: number[],
+                          onClick: () => void): number {
+  const t = current;
+  const id = attach(t.create(TAG_BOX, style), key, children);
+  t.onClick(id, onClick);
+  return id;
+}
+
 export function scroll(style: Style, key: string, children: number[]): number {
   style.clip = true;
   return attach(current.create(TAG_SCROLL, style), key, children);

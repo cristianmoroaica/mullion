@@ -170,6 +170,7 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   const previous = w.tree;
   w.tree = next;
   layout(w.tree, w.width, w.height, previous);
+  if (process.env["MULLION_DUMP"] !== undefined) dumpOverflow(w.tree, w.width);
   paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
   if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
   w.needsRedraw = false;
@@ -353,3 +354,39 @@ export function runLoop(): void {
 export function rssKb(): number { return nativeRssKb(); }
 export function privateKb(): number { return nativePrivateKb(); }
 
+
+/** Print every node whose right edge is past the window, innermost first. Used
+ *  to localise an overflow to the node that actually causes it: a synthetic
+ *  reproduction kept laying out correctly, so the numbers had to come from the
+ *  real tree under real data. */
+function dumpOverflow(t: Tree, width: number): void {
+  console.log("dump: window width " + String(width));
+  let shown = false;
+  for (let i = 0; i < t.nodes.length; i++) {
+    const n = t.nodes[i]!;
+    const right = n.x + n.w;
+    if (right <= width) continue;
+    let label = n.text;
+    if (label.length > 40) label = label.substring(0, 40);
+    if (shown) continue;
+    shown = true;
+    let up = i;
+    while (up >= 0) {
+      const a = t.nodes[up]!;
+      let al = a.text;
+      if (al.length > 30) al = al.substring(0, 30);
+      console.log("  ^#" + String(up) + " tag=" + String(a.tag)
+                  + " x=" + String(Math.round(a.x)) + " w=" + String(Math.round(a.w))
+                  + " grow=" + String(a.style.grow)
+                  + " basisW=" + String(Math.round(a.contentW))
+                  + " text=" + JSON.stringify(al));
+      up = a.parent;
+    }
+    console.log("  #" + String(i) + " tag=" + String(n.tag)
+                + " parent=" + String(n.parent)
+                + " x=" + String(Math.round(n.x)) + " w=" + String(Math.round(n.w))
+                + " right=" + String(Math.round(right))
+                + " grow=" + String(n.style.grow)
+                + " text=" + JSON.stringify(label));
+  }
+}

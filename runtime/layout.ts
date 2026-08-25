@@ -321,7 +321,11 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
   const gaps = s.gap * (kids.length - 1);
   let free = innerMain - used - gaps;
 
-  if (free < 0) {
+  // A scroll container is the one place overflow is not a problem to solve: its
+  // children keep their natural size along the scroll axis and the viewport
+  // moves over them. Shrinking them instead is what made a list of ninety-nine
+  // threads render as ninety-nine rows squeezed on top of each other.
+  if (free < 0 && n.tag !== TAG_SCROLL) {
     // Children want more room than there is. Shrink them proportionally to their
     // base size, never below their declared minimum. Without this a container
     // whose content overflows is laid out at its content size, which silently

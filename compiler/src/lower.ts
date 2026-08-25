@@ -309,6 +309,12 @@ export class Lowerer {
     const style = this.styleExpr(a.get("style"), tag === "row");
 
     if (tag === "box" || tag === "row") {
+      const click = a.get("onClick");
+      if (click !== undefined) {
+        return f.createCallExpression(this.useElement("pressable"), undefined,
+          [style, keyExpr, this.childrenExpr(children),
+           this.requireString(click, open, "onClick handler")]);
+      }
       return f.createCallExpression(this.useElement("box"), undefined,
         [style, keyExpr, this.childrenExpr(children)]);
     }
