@@ -328,6 +328,30 @@ running, which is how `tests/media.sh` plays files it generates with ffmpeg
 on the spot -- a clip whose halves are red and blue, a tone, a text file --
 and checks the frames it captures, on a machine with no sound card.
 
+## Recording
+
+`runtime/recording` captures a microphone into a new application-owned WAV
+file. `devices()` refreshes the current input-device names; `start(path)`
+follows the system default and `start(path, index)` selects that snapshot.
+A `Recorder` reports `duration()` and normalized `level()`, delivers
+`onLevel`, `onStopped` and `onError` on the render thread, and finishes with
+`stop()` or removes the partial file with `cancel()`/`dispose()`.
+
+The native stream is mono 48 kHz signed 16-bit PCM. The format is deliberately
+simple and interoperable; an application that needs a compressed transport
+codec can encode the finalized file under its own protocol policy. Paths are
+created private (`0600`) with no-follow and exclusive-create semantics, so a
+recording never follows a link or overwrites an existing file. Four recorders
+may be open; capture is drained on the render thread every 50 ms only while one
+is active, and each file is capped at 64 MiB. Device loss, permission/open,
+write and size failures become recorder error state rather than aborting the
+app. Process exit cancels unfinished files.
+
+`MULLION_RECORD_TEST=1` exposes one deterministic test microphone whose quiet
+and loud sections advance in real time without hardware. `tests/record.sh`
+checks input enumeration, levels, duration, handle bounds, private WAV headers,
+decoder acceptance, overwrite refusal, cancellation and exit cleanup.
+
 ## Toolchain requirement
 
 Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
@@ -390,6 +414,7 @@ top-level windows from one process, OS-window focus state and callbacks, timers
 and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
 the desktop file chooser and file drops, audio and video playback.
+Native microphone recording, input enumeration and selection are also present.
 
 Not yet: IME preedit, right-to-left text, accessibility, menus,
 packaging beyond the bare binary. Linux and Wayland only.

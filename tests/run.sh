@@ -48,6 +48,10 @@ echo "media"
 ./tests/media.sh || status=1
 
 echo
+echo "recording"
+./tests/record.sh || status=1
+
+echo
 ./tests/net.sh || status=1
 
 echo

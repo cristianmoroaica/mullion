@@ -20,6 +20,7 @@ import {
 import { closeAll, setScale } from "./fonts.js";
 import { begin, flushImageErrors, useImageWindow } from "./elements.js";
 import { tick as mediaTick, useMediaWindow } from "./media.js";
+import { busy as recordingBusy, tick as recordingTick } from "./recording.js";
 import { layout, wrapStats } from "./layout.js";
 import {
   EV_DROP_BEGIN,
@@ -362,6 +363,7 @@ export function runLoop(): void {
           if (wsTick()) active.needsRedraw = true;
           if (filesTick()) active.needsRedraw = true;
           if (mediaTick()) active.needsRedraw = true;
+          if (recordingTick()) active.needsRedraw = true;
         }
       } else if (verb === "drop") {
         const paths = arg.split("\n");
@@ -411,6 +413,7 @@ export function runLoop(): void {
       // turn; a script that expects the error must see it before its next step.
       if (filesTick()) active.needsRedraw = true;
       if (mediaTick()) active.needsRedraw = true;
+      if (recordingTick()) active.needsRedraw = true;
       if (out.quit) running = false;
       active.needsRedraw = true;
       continue;
@@ -426,6 +429,7 @@ export function runLoop(): void {
     // enough that a response feels immediate; when none is, the idle-cost
     // property is untouched.
     if ((httpBusy() || wsBusy()) && timeout > 8) timeout = 8;
+    if (recordingBusy() && timeout > 50) timeout = 50;
 
     waitEvents(timeout, handle);
 
@@ -442,6 +446,9 @@ export function runLoop(): void {
     // A player wakes the sleep above when it has a frame or news; serving it
     // here keeps the picture and the app's idea of the clock in the same frame.
     if (mediaTick()) invalidateAll();
+    // Recording is drained on this same thread. While active it shortens the
+    // sleep above; an idle app still keeps the normal 250 ms liveness floor.
+    if (recordingTick()) invalidateAll();
 
     if (out.quit) running = false;
     if (out.redraw) invalidateAll();

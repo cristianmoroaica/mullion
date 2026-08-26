@@ -41,6 +41,7 @@
 #define MU_MAX_IMAGE  256
 #define MU_MAX_DIALOG 8
 #define MU_MAX_MEDIA  8
+#define MU_MAX_RECORD 4
 // Decoded RGBA is w*h*4 bytes on the heap and again on the GPU, and the header
 // is trusted for the size before a byte is decoded. A side beyond what a
 // texture can hold, or a sheet past 32 megapixels (128 MiB of RGBA), is refused
@@ -68,7 +69,8 @@ enum {
   MU_ERR_ARG      = -5,
   MU_ERR_IO       = -6,   // the file could not be read
   MU_ERR_DECODE   = -7,   // not an image this build decodes, or a damaged one
-  MU_ERR_LIMIT    = -8    // an image larger than the decoder will allocate for
+  MU_ERR_LIMIT    = -8,   // an image larger than the decoder will allocate for
+  MU_ERR_SIZE     = -9    // a bounded stream/file reached its public size cap
 };
 
 enum {
@@ -148,6 +150,7 @@ static int     g_ready;
 static Uint32  g_frame;
 static int     g_cache_hits, g_cache_misses, g_cache_evictions;
 static size_t  g_text_bytes;
+static int     g_record_test;
 
 static void text_cache_release(MuText *e);
 static Uint32 g_dialog_event;
@@ -189,6 +192,7 @@ int mu_init(void) {
   // The portal is spoken to from worker threads, one private connection each.
   dbus_threads_init_default();
   g_dialog_test  = getenv("MULLION_DIALOG_TEST") != NULL;
+  g_record_test  = getenv("MULLION_RECORD_TEST") != NULL;
   return MU_OK;
 }
 
@@ -1276,6 +1280,246 @@ int mu_media_count(void) {
   return n;
 }
 
+// ------------------------------------------------------------- recording
+
+// Microphone capture is converted by SDL to one predictable, interoperable
+// stream: signed 16-bit little-endian PCM, mono, 48 kHz. The app owns the WAV
+// path, which must not exist; this boundary never follows or overwrites one.
+// Four simultaneous recorders are enough to make ownership explicit without
+// allowing a forgotten handle to open devices and files without bound.
+#define MU_RECORD_RATE 48000
+#define MU_RECORD_MAX_BYTES (64u << 20)
+
+typedef struct {
+  SDL_AudioStream *stream;
+  FILE            *file;
+  int              gen, used;
+  int              level;
+  uint64_t         bytes;
+  uint64_t         test_frames;
+  Uint64           test_started;
+  char             path[1024];
+} MuRecord;
+
+static MuRecord g_record[MU_MAX_RECORD];
+static SDL_AudioDeviceID *g_record_devices;
+static int g_record_device_count;
+
+static MuRecord *record_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_RECORD) return NULL;
+  MuRecord *r = &g_record[i];
+  if (!r->used || r->gen != mu_gen(h)) return NULL;
+  return r;
+}
+
+static int record_refresh_devices(void) {
+  if (g_record_devices) SDL_free(g_record_devices);
+  g_record_devices = NULL;
+  g_record_device_count = 0;
+  if (g_record_test) return 1;
+  if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return MU_ERR_PLATFORM;
+  g_record_devices = SDL_GetAudioRecordingDevices(&g_record_device_count);
+  if (!g_record_devices && g_record_device_count != 0) return MU_ERR_PLATFORM;
+  return g_record_device_count;
+}
+
+int mu_record_device_count(void) {
+  return g_ready ? record_refresh_devices() : MU_ERR_INIT;
+}
+
+int mu_record_device_name_byte(int device, int pos) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (device < 0 || pos < 0) return MU_ERR_ARG;
+  const char *name = NULL;
+  if (g_record_test) {
+    if (device != 0) return MU_ERR_ARG;
+    name = "Mullion test microphone";
+  } else {
+    if (!g_record_devices && record_refresh_devices() < 0) return MU_ERR_PLATFORM;
+    if (device >= g_record_device_count) return MU_ERR_ARG;
+    name = SDL_GetAudioDeviceName(g_record_devices[device]);
+    if (!name) return MU_ERR_PLATFORM;
+  }
+  size_t len = SDL_strlen(name);
+  return (size_t)pos < len ? (unsigned char)name[pos] : -1;
+}
+
+static void wav_u16(unsigned char *p, uint16_t v) {
+  p[0] = (unsigned char)(v & 0xff); p[1] = (unsigned char)(v >> 8);
+}
+
+static void wav_u32(unsigned char *p, uint32_t v) {
+  p[0] = (unsigned char)(v & 0xff); p[1] = (unsigned char)((v >> 8) & 0xff);
+  p[2] = (unsigned char)((v >> 16) & 0xff); p[3] = (unsigned char)(v >> 24);
+}
+
+static int record_header(FILE *f, uint32_t bytes) {
+  unsigned char h[44];
+  SDL_memset(h, 0, sizeof(h));
+  SDL_memcpy(h, "RIFF", 4); wav_u32(h + 4, 36u + bytes);
+  SDL_memcpy(h + 8, "WAVEfmt ", 8); wav_u32(h + 16, 16);
+  wav_u16(h + 20, 1); wav_u16(h + 22, 1);
+  wav_u32(h + 24, MU_RECORD_RATE); wav_u32(h + 28, MU_RECORD_RATE * 2);
+  wav_u16(h + 32, 2); wav_u16(h + 34, 16);
+  SDL_memcpy(h + 36, "data", 4); wav_u32(h + 40, bytes);
+  if (fseek(f, 0, SEEK_SET) != 0) return MU_ERR_IO;
+  if (fwrite(h, 1, sizeof(h), f) != sizeof(h)) return MU_ERR_IO;
+  return MU_OK;
+}
+
+static int record_write(MuRecord *r, const unsigned char *data, size_t len) {
+  if (len == 0) return MU_OK;
+  if (r->bytes + len > MU_RECORD_MAX_BYTES) return MU_ERR_SIZE;
+  if (fwrite(data, 1, len, r->file) != len) return MU_ERR_IO;
+  int peak = 0;
+  for (size_t i = 0; i + 1 < len; i += 2) {
+    int sample = (int16_t)((uint16_t)data[i] | ((uint16_t)data[i + 1] << 8));
+    int magnitude = sample < 0 ? -sample : sample;
+    if (magnitude > peak) peak = magnitude;
+  }
+  r->level = peak >= 32767 ? 1000 : peak * 1000 / 32767;
+  r->bytes += len;
+  return MU_OK;
+}
+
+static int record_test_poll(MuRecord *r) {
+  uint64_t elapsed = SDL_GetTicksNS() - r->test_started;
+  uint64_t target = elapsed * MU_RECORD_RATE / 1000000000u;
+  unsigned char buf[4096];
+  while (r->test_frames < target) {
+    size_t frames = (size_t)(target - r->test_frames);
+    if (frames > sizeof(buf) / 2) frames = sizeof(buf) / 2;
+    for (size_t i = 0; i < frames; i++) {
+      // A deterministic square wave with quiet and loud quarter-seconds gives
+      // tests a level transition without needing a microphone or libm.
+      uint64_t at = r->test_frames + i;
+      int16_t amplitude = ((at / 12000u) & 1u) ? 12000 : 2000;
+      int16_t sample = ((at / 55u) & 1u) ? amplitude : (int16_t)-amplitude;
+      buf[i * 2] = (unsigned char)((uint16_t)sample & 0xff);
+      buf[i * 2 + 1] = (unsigned char)((uint16_t)sample >> 8);
+    }
+    int rc = record_write(r, buf, frames * 2);
+    if (rc < 0) return rc;
+    r->test_frames += frames;
+  }
+  return MU_OK;
+}
+
+int mu_record_open(const uint8_t *path, size_t len, int device) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (!path || len == 0 || len >= sizeof(g_record[0].path) || device < -1)
+    return MU_ERR_ARG;
+  int slot = -1;
+  for (int i = 0; i < MU_MAX_RECORD; i++) if (!g_record[i].used) { slot = i; break; }
+  if (slot < 0) return MU_ERR_FULL;
+
+  SDL_AudioStream *stream = NULL;
+  if (g_record_test) {
+    if (device > 0) return MU_ERR_ARG;
+  } else {
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return MU_ERR_PLATFORM;
+    SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+    if (device >= 0) {
+      if (!g_record_devices && record_refresh_devices() < 0) return MU_ERR_PLATFORM;
+      if (device >= g_record_device_count) return MU_ERR_ARG;
+      id = g_record_devices[device];
+    }
+    SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 1, MU_RECORD_RATE };
+    stream = SDL_OpenAudioDeviceStream(id, &spec, NULL, NULL);
+    if (!stream) return MU_ERR_PLATFORM;
+  }
+
+  char out[1024];
+  SDL_memcpy(out, path, len); out[len] = '\0';
+  int fd = open(out, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0) { if (stream) SDL_DestroyAudioStream(stream); return MU_ERR_IO; }
+  FILE *file = fdopen(fd, "w+b");
+  if (!file) { close(fd); unlink(out); if (stream) SDL_DestroyAudioStream(stream); return MU_ERR_IO; }
+  if (record_header(file, 0) < 0) {
+    fclose(file); unlink(out); if (stream) SDL_DestroyAudioStream(stream); return MU_ERR_IO;
+  }
+
+  MuRecord *r = &g_record[slot];
+  r->stream = stream; r->file = file; r->bytes = 0; r->level = 0;
+  r->test_frames = 0; r->test_started = SDL_GetTicksNS();
+  SDL_strlcpy(r->path, out, sizeof(r->path));
+  r->gen = (r->gen + 1) & 0x7ffff; r->used = 1;
+  if (stream && !SDL_ResumeAudioStreamDevice(stream)) {
+    SDL_DestroyAudioStream(stream); fclose(file); unlink(out); r->used = 0;
+    return MU_ERR_PLATFORM;
+  }
+  return mu_pack(slot, r->gen);
+}
+
+int mu_record_poll(int record) {
+  MuRecord *r = record_of(record);
+  if (!r) return MU_ERR_HANDLE;
+  if (g_record_test) return record_test_poll(r);
+  unsigned char buf[8192];
+  int available = SDL_GetAudioStreamAvailable(r->stream);
+  if (available < 0) return MU_ERR_PLATFORM;
+  while (available > 0) {
+    int wanted = available < (int)sizeof(buf) ? available : (int)sizeof(buf);
+    int got = SDL_GetAudioStreamData(r->stream, buf, wanted);
+    if (got < 0) return MU_ERR_PLATFORM;
+    if (got == 0) break;
+    int rc = record_write(r, buf, (size_t)got);
+    if (rc < 0) return rc;
+    available -= got;
+  }
+  return MU_OK;
+}
+
+int mu_record_duration_ms(int record) {
+  MuRecord *r = record_of(record);
+  if (!r) return MU_ERR_HANDLE;
+  return (int)(r->bytes * 1000u / (MU_RECORD_RATE * 2u));
+}
+
+int mu_record_level_x1000(int record) {
+  MuRecord *r = record_of(record);
+  return r ? r->level : MU_ERR_HANDLE;
+}
+
+static int record_release(MuRecord *r, int keep) {
+  int rc = MU_OK;
+  if (r->stream) {
+    SDL_PauseAudioStreamDevice(r->stream);
+    SDL_DestroyAudioStream(r->stream);
+  }
+  if (r->file) {
+    if (keep && record_header(r->file, (uint32_t)r->bytes) < 0) rc = MU_ERR_IO;
+    if (fflush(r->file) != 0) rc = MU_ERR_IO;
+    if (keep && fsync(fileno(r->file)) != 0) rc = MU_ERR_IO;
+    if (fclose(r->file) != 0) rc = MU_ERR_IO;
+  }
+  if (!keep || rc < 0) unlink(r->path);
+  r->stream = NULL; r->file = NULL; r->used = 0; r->bytes = 0; r->level = 0;
+  r->test_frames = 0; r->test_started = 0; r->path[0] = '\0';
+  return rc;
+}
+
+int mu_record_stop(int record) {
+  MuRecord *r = record_of(record);
+  if (!r) return MU_ERR_HANDLE;
+  if (r->stream) SDL_PauseAudioStreamDevice(r->stream);
+  int rc = mu_record_poll(record);
+  int closed = record_release(r, rc >= 0);
+  return rc < 0 ? rc : closed;
+}
+
+int mu_record_cancel(int record) {
+  MuRecord *r = record_of(record);
+  return r ? record_release(r, 0) : MU_ERR_HANDLE;
+}
+
+int mu_record_count(void) {
+  int n = 0;
+  for (int i = 0; i < MU_MAX_RECORD; i++) if (g_record[i].used) n++;
+  return n;
+}
+
 // --------------------------------------------------------------- clipboard
 
 int mu_clipboard_set(const uint8_t *text, size_t len) {
@@ -2002,6 +2246,10 @@ int mu_mem_kb(int which) {
 int mu_rss_kb(void) { return mu_mem_kb(MU_MEM_RSS); }
 
 int mu_quit(void) {
+  for (int i = 0; i < MU_MAX_RECORD; i++)
+    if (g_record[i].used) record_release(&g_record[i], 0);
+  if (g_record_devices) { SDL_free(g_record_devices); g_record_devices = NULL; }
+  g_record_device_count = 0;
   for (int i = 0; i < MU_MAX_MEDIA; i++)
     if (g_media[i].used) media_release(&g_media[i]);
   for (int i = 0; i < MU_MAX_IMAGE; i++)

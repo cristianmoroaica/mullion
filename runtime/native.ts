@@ -79,6 +79,16 @@ declare function muMediaDraw(win: number, m: number, x: number, y: number, w: nu
 declare function muMediaClose(m: number): number;
 declare function muMediaCount(): number;
 
+declare function muRecordDeviceCount(): number;
+declare function muRecordDeviceNameByte(device: number, pos: number): number;
+declare function muRecordOpen(path: string, device: number): number;
+declare function muRecordPoll(record: number): number;
+declare function muRecordDurationMs(record: number): number;
+declare function muRecordLevelX1000(record: number): number;
+declare function muRecordStop(record: number): number;
+declare function muRecordCancel(record: number): number;
+declare function muRecordCount(): number;
+
 declare function muClipboardSet(text: string): number;
 declare function muClipboardPoll(): number;
 declare function muClipboardByte(i: number): number;
@@ -94,6 +104,7 @@ export const ERR_ARG = -5;
 export const ERR_IO = -6;
 export const ERR_DECODE = -7;
 export const ERR_LIMIT = -8;
+export const ERR_SIZE = -9;
 
 export function errorName(code: number): string {
   if (code === ERR_INIT) return "not initialised";
@@ -104,6 +115,7 @@ export function errorName(code: number): string {
   if (code === ERR_IO) return "file could not be read";
   if (code === ERR_DECODE) return "not an image this build decodes, or a damaged one";
   if (code === ERR_LIMIT) return "image too large to decode";
+  if (code === ERR_SIZE) return "resource size limit reached";
   return "error " + String(code);
 }
 
@@ -308,6 +320,34 @@ export function mediaDraw(win: number, m: number, x: number, y: number, w: numbe
 export function mediaClose(m: number): number { return muMediaClose(m); }
 export function mediaCount(): number { return muMediaCount(); }
 
+// --------------------------------------------------------------- recording
+
+/** Refresh and return the current recording-device snapshot. */
+export function recordDeviceCount(): number {
+  return check(muRecordDeviceCount(), "recording devices");
+}
+/** UTF-8 byte access for one device name; -1 marks the end. */
+export function recordDeviceNameByte(device: number, pos: number): number {
+  return muRecordDeviceNameByte(device, pos);
+}
+/** Begin 48 kHz mono PCM recording to a new WAV path. `device` is -1 for the
+ *  default or an index in the most recent device snapshot. */
+export function recordOpen(path: string, device: number): number { return muRecordOpen(path, device); }
+/** Drain captured samples into the file. */
+export function recordPoll(record: number): number { return muRecordPoll(record); }
+export function recordDurationMs(record: number): number {
+  return check(muRecordDurationMs(record), "recording duration");
+}
+/** Most recently drained peak, from 0 through 1000. */
+export function recordLevelX1000(record: number): number {
+  return check(muRecordLevelX1000(record), "recording level");
+}
+/** Finalize the WAV and release the device. */
+export function recordStop(record: number): number { return muRecordStop(record); }
+/** Release the device and remove the partial file. */
+export function recordCancel(record: number): number { return muRecordCancel(record); }
+export function recordCount(): number { return muRecordCount(); }
+
 // --------------------------------------------------------------- clipboard
 
 export function clipboardSet(text: string): void { check(muClipboardSet(text), "clipboard set"); }
@@ -325,7 +365,7 @@ export function clipboardGet(): string {
 
 /** The clipboard hands back UTF-8; strings here are UTF-16, so multi-byte
  *  sequences have to be folded rather than copied byte-for-byte. */
-function decodeUtf8(b: number[]): string {
+export function decodeUtf8(b: number[]): string {
   let out = "";
   let i = 0;
   while (i < b.length) {
