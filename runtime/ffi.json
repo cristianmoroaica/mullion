@@ -66,6 +66,14 @@
       "returns": "i32"
     },
     {
+      "name": "muWindowRaise",
+      "symbol": "mu_window_raise",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
       "name": "muFontOpen",
       "symbol": "mu_font_open",
       "params": [
@@ -622,6 +630,54 @@
         "i32",
         "string"
       ],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationPost",
+      "symbol": "mu_notification_post",
+      "params": ["string", "string", "string", "string", "i32"],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationRemove",
+      "symbol": "mu_notification_remove",
+      "params": ["string"],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationPoll",
+      "symbol": "mu_notification_poll",
+      "params": [],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationActionByte",
+      "symbol": "mu_notification_action_byte",
+      "params": ["i32", "i32"],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationActionTake",
+      "symbol": "mu_notification_action_take",
+      "params": [],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationTestCount",
+      "symbol": "mu_notification_test_count",
+      "params": [],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationTestByte",
+      "symbol": "mu_notification_test_byte",
+      "params": ["i32", "i32", "i32"],
+      "returns": "i32"
+    },
+    {
+      "name": "muNotificationTestInvoke",
+      "symbol": "mu_notification_test_invoke",
+      "params": ["string", "string", "string"],
       "returns": "i32"
     }
   ],

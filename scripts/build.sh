@@ -35,9 +35,11 @@ node compiler/dist/cli.js build tests/reclip/main.tsx -o out/reclip
 node compiler/dist/cli.js build apps/messages/main.tsx -o out/messages
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/media/main.ts --ffi runtime/ffi.json -o out/media >/dev/null
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/record/main.ts --ffi runtime/ffi.json -o out/record >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build tests/notifications/main.ts --ffi runtime/ffi.json -o out/notifications >/dev/null
+node compiler/dist/cli.js build tests/notification-app/main.tsx -o out/notification-app
 node compiler/dist/cli.js build apps/player/main.tsx -o out/player
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/net/wsmain.ts --ffi runtime/ffi.json -o out/ws >/dev/null
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 
-ls -la out/tasks out/showcase out/demo out/unit out/caps out/net out/ws out/files out/images out/attach out/emoji out/focus out/heap out/popover out/reclip out/messages out/media out/record out/player
+ls -la out/tasks out/showcase out/demo out/unit out/caps out/net out/ws out/files out/images out/attach out/emoji out/focus out/heap out/popover out/reclip out/messages out/media out/record out/notifications out/notification-app out/player

@@ -13,6 +13,7 @@ declare function muWindowWidth(win: number): number;
 declare function muWindowHeight(win: number): number;
 declare function muWindowScaleX1000(win: number): number;
 declare function muWindowSetTitle(win: number, title: string): number;
+declare function muWindowRaise(win: number): number;
 declare function muWindowFocused(win: number): number;
 declare function muFocusPush(win: number, gained: number): number;
 
@@ -172,6 +173,9 @@ export function windowWidth(win: number): number { return check(muWindowWidth(wi
 export function windowHeight(win: number): number { return check(muWindowHeight(win), "window height"); }
 export function windowScale(win: number): number { return check(muWindowScaleX1000(win), "window scale") / 1000; }
 export function windowSetTitle(win: number, title: string): void { check(muWindowSetTitle(win, title), "set title"); }
+/** Ask the desktop to raise and focus a window. Policy may refuse the request,
+ *  so notification activation treats false as recoverable. */
+export function windowRaise(win: number): boolean { return muWindowRaise(win) >= 0; }
 
 export function fontOpen(name: string, sizePt: number): number {
   return check(muFontOpen(name, sizePt), "font open '" + name + "'");
@@ -491,6 +495,15 @@ declare function muDialogOpen(win: number, mode: number, allowMany: number, filt
 declare function muDialogResolve(req: number, list: string, status: number): number;
 declare function muDropPush(win: number, kind: number, path: string): number;
 declare function muOpenPath(win: number, reveal: number, path: string): number;
+declare function muNotificationPost(id: string, title: string, body: string,
+                                    target: string, priority: number): number;
+declare function muNotificationRemove(id: string): number;
+declare function muNotificationPoll(): number;
+declare function muNotificationActionByte(which: number, pos: number): number;
+declare function muNotificationActionTake(): number;
+declare function muNotificationTestCount(): number;
+declare function muNotificationTestByte(index: number, which: number, pos: number): number;
+declare function muNotificationTestInvoke(id: string, action: string, target: string): number;
 
 export const DIALOG_OPEN = 0;
 export const DIALOG_SAVE = 1;
@@ -519,4 +532,30 @@ export function openPath(win: number, reveal: boolean, path: string): number {
 /** Test hook: queue a drop as the compositor would. kind 0 begin, 1 file, 2 complete. */
 export function dropPush(win: number, kind: number, path: string): void {
   check(muDropPush(win, kind, path), "drop");
+}
+
+
+// --------------------------------------------------------- notifications
+
+/** Post/replace and remove return raw codes because a desktop with no session
+ *  bus is a recoverable application condition, not a runtime abort. */
+export function notificationPost(id: string, title: string, body: string,
+                                 target: string, priority: number): number {
+  return muNotificationPost(id, title, body, target, priority);
+}
+export function notificationRemove(id: string): number { return muNotificationRemove(id); }
+/** 1 has one action ready, 0 has none, negative means the bus was lost. */
+export function notificationPoll(): number { return muNotificationPoll(); }
+export function notificationActionByte(which: number, pos: number): number {
+  return muNotificationActionByte(which, pos);
+}
+export function notificationActionTake(): number { return muNotificationActionTake(); }
+
+/** Deterministic hooks available only with MULLION_NOTIFICATION_TEST. */
+export function notificationTestCount(): number { return muNotificationTestCount(); }
+export function notificationTestByte(index: number, which: number, pos: number): number {
+  return muNotificationTestByte(index, which, pos);
+}
+export function notificationTestInvoke(id: string, action: string, target: string): number {
+  return muNotificationTestInvoke(id, action, target);
 }

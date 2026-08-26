@@ -21,6 +21,10 @@ import {
 import { closeAll, setScale } from "./fonts.js";
 import { begin, flushImageErrors, useImageWindow } from "./elements.js";
 import { tick as mediaTick, useMediaWindow } from "./media.js";
+import {
+  invokeForTest as notificationInvokeForTest,
+  tick as notificationsTick,
+} from "./notifications.js";
 import { busy as recordingBusy, tick as recordingTick } from "./recording.js";
 import { layout, wrapStats } from "./layout.js";
 import {
@@ -63,6 +67,7 @@ import {
   windowDestroy,
   windowHeight,
   windowFocused as nativeWindowFocused,
+  windowRaise,
   windowScale,
   windowWidth
 } from "./native.js";
@@ -160,6 +165,18 @@ export function isFocused(): boolean {
     if (wins[i]!.open && wins[i]!.focused) return true;
   }
   return false;
+}
+
+/** Ask the desktop to bring a Mullion window forward after an explicit user
+ *  action such as activating a notification. Desktop focus policy may refuse. */
+export function activateWindow(w?: Win): boolean {
+  let target = w === undefined ? null : w;
+  if (target === null) {
+    for (let i = 0; i < wins.length; i++) {
+      if (wins[i]!.open) { target = wins[i]!; break; }
+    }
+  }
+  return target !== null && target.open && windowRaise(target.handle);
 }
 
 export type FocusListener = (w: Win, focused: boolean) => void;
@@ -391,6 +408,7 @@ export function runLoop(): void {
           if (filesTick()) active.needsRedraw = true;
           if (mediaTick()) active.needsRedraw = true;
           if (recordingTick()) active.needsRedraw = true;
+          if (notificationsTick()) active.needsRedraw = true;
         }
       } else if (verb === "drop") {
         const paths = arg.split("\n");
@@ -427,6 +445,12 @@ export function runLoop(): void {
         }
         focusPush(target.handle, verb === "focus");
         pumpEvents(handle);
+      } else if (verb === "notify") {
+        const comma = arg.indexOf(",");
+        const id = comma < 0 ? arg : arg.substring(0, comma);
+        const target = comma < 0 ? "" : arg.substring(comma + 1);
+        notificationInvokeForTest(id, "default", target);
+        if (notificationsTick()) active.needsRedraw = true;
       } else if (verb === "shot") {
         // Re-paint without swapping: after a present the back buffer holds
         // undefined pixels, so a capture taken then reads garbage.
@@ -441,6 +465,7 @@ export function runLoop(): void {
       if (filesTick()) active.needsRedraw = true;
       if (mediaTick()) active.needsRedraw = true;
       if (recordingTick()) active.needsRedraw = true;
+      if (notificationsTick()) active.needsRedraw = true;
       if (out.quit) running = false;
       active.needsRedraw = true;
       continue;
@@ -476,6 +501,9 @@ export function runLoop(): void {
     // Recording is drained on this same thread. While active it shortens the
     // sleep above; an idle app still keeps the normal 250 ms liveness floor.
     if (recordingTick()) invalidateAll();
+    // The portal's ActionInvoked signal is pulled without blocking and
+    // delivered to application listeners on this same render thread.
+    if (notificationsTick()) invalidateAll();
 
     if (out.quit) running = false;
     if (out.redraw) invalidateAll();

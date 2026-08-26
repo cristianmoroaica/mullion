@@ -60,6 +60,10 @@ echo "recording"
 ./tests/record.sh || status=1
 
 echo
+echo "notifications"
+./tests/notifications.sh || status=1
+
+echo
 ./tests/net.sh || status=1
 
 echo

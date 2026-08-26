@@ -45,6 +45,7 @@
 #define MU_MAX_DIALOG 8
 #define MU_MAX_MEDIA  8
 #define MU_MAX_RECORD 4
+#define MU_MAX_TEST_NOTIFICATION 16
 // Decoded RGBA is w*h*4 bytes on the heap and again on the GPU, and the header
 // is trusted for the size before a byte is decoded. A side beyond what a
 // texture can hold, or a sheet past 32 megapixels (128 MiB of RGBA), is refused
@@ -154,6 +155,7 @@ static Uint32  g_frame;
 static int     g_cache_hits, g_cache_misses, g_cache_evictions;
 static size_t  g_text_bytes;
 static int     g_record_test;
+static int     g_notification_test;
 
 static void text_cache_release(MuText *e);
 static Uint32 g_dialog_event;
@@ -196,6 +198,7 @@ int mu_init(void) {
   dbus_threads_init_default();
   g_dialog_test  = getenv("MULLION_DIALOG_TEST") != NULL;
   g_record_test  = getenv("MULLION_RECORD_TEST") != NULL;
+  g_notification_test = getenv("MULLION_NOTIFICATION_TEST") != NULL;
   return MU_OK;
 }
 
@@ -257,6 +260,15 @@ int mu_window_set_title(int win, const uint8_t *title, size_t len) {
   if (title && n) memcpy(buf, title, n);
   buf[n] = '\0';
   return SDL_SetWindowTitle(s->w, buf) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+// Best-effort by desktop policy: the compositor may refuse focus stealing,
+// but an activation caused by a notification click is a user gesture and is
+// normally allowed. SDL emits the ordinary focus event when it succeeds.
+int mu_window_raise(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  return SDL_RaiseWindow(s->w) ? MU_OK : MU_ERR_PLATFORM;
 }
 
 // ---------------------------------------------------------------- fonts
@@ -2138,6 +2150,20 @@ static void add_dict_string(DBusMessageIter *dict, const char *key, const char *
   dbus_message_iter_close_container(dict, &entry);
 }
 
+// Values in a{sv} already live in one variant. A property whose documented
+// type is itself `v` therefore needs a second, inner variant.
+static void add_dict_variant_string(DBusMessageIter *dict, const char *key, const char *value) {
+  DBusMessageIter entry, outer, inner;
+  dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+  dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+  dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "v", &outer);
+  dbus_message_iter_open_container(&outer, DBUS_TYPE_VARIANT, "s", &inner);
+  dbus_message_iter_append_basic(&inner, DBUS_TYPE_STRING, &value);
+  dbus_message_iter_close_container(&outer, &inner);
+  dbus_message_iter_close_container(&entry, &outer);
+  dbus_message_iter_close_container(dict, &entry);
+}
+
 static void add_dict_bool(DBusMessageIter *dict, const char *key, int value) {
   DBusMessageIter entry, var;
   dbus_bool_t b = value ? TRUE : FALSE;
@@ -2355,6 +2381,311 @@ int mu_focus_push(int win, int gained) {
   return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
 }
 
+// --------------------------------------------------------- notifications
+
+// The portal owns displayed notifications. Mullion keeps only one private bus
+// connection for action signals and, in deterministic test mode, a fixed set
+// of projected notifications. Production memory therefore does not grow with
+// the number of IDs an application posts.
+#define MU_NOTIFICATION_ID_MAX     128
+#define MU_NOTIFICATION_TITLE_MAX  256
+#define MU_NOTIFICATION_BODY_MAX  4096
+#define MU_NOTIFICATION_TARGET_MAX 512
+#define MU_NOTIFICATION_ACTION_MAX  64
+#define MU_NOTIFICATION_TOKEN_MAX  512
+
+typedef struct {
+  int  used;
+  char id[MU_NOTIFICATION_ID_MAX + 1];
+  char title[MU_NOTIFICATION_TITLE_MAX + 1];
+  char body[MU_NOTIFICATION_BODY_MAX + 1];
+  char target[MU_NOTIFICATION_TARGET_MAX + 1];
+  int  priority;
+} MuTestNotification;
+
+static DBusConnection *g_notification_bus;
+static MuTestNotification g_test_notification[MU_MAX_TEST_NOTIFICATION];
+static char g_notification_action_id[MU_NOTIFICATION_ID_MAX + 1];
+static char g_notification_action_name[MU_NOTIFICATION_ACTION_MAX + 1];
+static char g_notification_action_target[MU_NOTIFICATION_TARGET_MAX + 1];
+static char g_notification_activation_token[MU_NOTIFICATION_TOKEN_MAX + 1];
+static int  g_notification_action_ready;
+
+static int notification_copy(char *dst, size_t cap, const uint8_t *src, size_t len) {
+  if ((len && !src) || len >= cap || (len && memchr(src, '\0', len))) return 0;
+  if (len) memcpy(dst, src, len);
+  dst[len] = '\0';
+  return dbus_validate_utf8(dst, NULL) != FALSE;
+}
+
+static void notification_bus_close(void) {
+  if (!g_notification_bus) return;
+  dbus_connection_close(g_notification_bus);
+  dbus_connection_unref(g_notification_bus);
+  g_notification_bus = NULL;
+}
+
+static int notification_bus_open(void) {
+  if (g_notification_test) return MU_OK;
+  if (g_notification_bus && dbus_connection_get_is_connected(g_notification_bus)) return MU_OK;
+  notification_bus_close();
+  DBusError err;
+  dbus_error_init(&err);
+  DBusConnection *c = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
+  if (!c) { dbus_error_free(&err); return MU_ERR_PLATFORM; }
+  dbus_connection_set_exit_on_disconnect(c, FALSE);
+  dbus_bus_add_match(c,
+    "type='signal',path='/org/freedesktop/portal/desktop',"
+    "interface='org.freedesktop.portal.Notification',member='ActionInvoked'", &err);
+  if (dbus_error_is_set(&err)) {
+    dbus_error_free(&err);
+    dbus_connection_close(c);
+    dbus_connection_unref(c);
+    return MU_ERR_PLATFORM;
+  }
+  dbus_connection_flush(c);
+  g_notification_bus = c;
+  return MU_OK;
+}
+
+static MuTestNotification *test_notification_slot(const char *id, int create) {
+  MuTestNotification *free_slot = NULL;
+  for (int i = 0; i < MU_MAX_TEST_NOTIFICATION; i++) {
+    MuTestNotification *n = &g_test_notification[i];
+    if (n->used && strcmp(n->id, id) == 0) return n;
+    if (!n->used && !free_slot) free_slot = n;
+  }
+  return create ? free_slot : NULL;
+}
+
+// Post or replace by ID. Success means the request was accepted by the local
+// session-bus transport; the portal API deliberately cannot promise that the
+// desktop actually presented it.
+int mu_notification_post(const uint8_t *id, size_t id_len,
+                         const uint8_t *title, size_t title_len,
+                         const uint8_t *body, size_t body_len,
+                         const uint8_t *target, size_t target_len,
+                         int priority) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (!id_len || !title_len || priority < 0 || priority > 3) return MU_ERR_ARG;
+  char id_buf[MU_NOTIFICATION_ID_MAX + 1], title_buf[MU_NOTIFICATION_TITLE_MAX + 1];
+  char body_buf[MU_NOTIFICATION_BODY_MAX + 1], target_buf[MU_NOTIFICATION_TARGET_MAX + 1];
+  if (!notification_copy(id_buf, sizeof(id_buf), id, id_len) ||
+      !notification_copy(title_buf, sizeof(title_buf), title, title_len) ||
+      !notification_copy(body_buf, sizeof(body_buf), body, body_len) ||
+      !notification_copy(target_buf, sizeof(target_buf), target, target_len)) return MU_ERR_ARG;
+
+  if (g_notification_test) {
+    MuTestNotification *n = test_notification_slot(id_buf, 1);
+    if (!n) return MU_ERR_FULL;
+    n->used = 1;
+    SDL_strlcpy(n->id, id_buf, sizeof(n->id));
+    SDL_strlcpy(n->title, title_buf, sizeof(n->title));
+    SDL_strlcpy(n->body, body_buf, sizeof(n->body));
+    SDL_strlcpy(n->target, target_buf, sizeof(n->target));
+    n->priority = priority;
+    return MU_OK;
+  }
+
+  if (notification_bus_open() != MU_OK) return MU_ERR_PLATFORM;
+  DBusMessage *m = dbus_message_new_method_call(PORTAL_NAME, PORTAL_PATH,
+    "org.freedesktop.portal.Notification", "AddNotification");
+  if (!m) return MU_ERR_PLATFORM;
+  DBusMessageIter it, dict;
+  const char *id_arg = id_buf;
+  dbus_message_iter_init_append(m, &it);
+  dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &id_arg);
+  dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
+  add_dict_string(&dict, "title", title_buf);
+  if (body_buf[0]) add_dict_string(&dict, "body", body_buf);
+  static const char *priorities[] = { "low", "normal", "high", "urgent" };
+  add_dict_string(&dict, "priority", priorities[priority]);
+  if (target_buf[0]) {
+    add_dict_string(&dict, "default-action", "default");
+    add_dict_variant_string(&dict, "default-action-target", target_buf);
+  }
+  dbus_message_iter_close_container(&it, &dict);
+  dbus_message_set_no_reply(m, TRUE);
+  dbus_bool_t sent = dbus_connection_send(g_notification_bus, m, NULL);
+  dbus_message_unref(m);
+  if (!sent) return MU_ERR_PLATFORM;
+  dbus_connection_flush(g_notification_bus);
+  return dbus_connection_get_is_connected(g_notification_bus) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_notification_remove(const uint8_t *id, size_t id_len) {
+  if (!g_ready) return MU_ERR_INIT;
+  char id_buf[MU_NOTIFICATION_ID_MAX + 1];
+  if (!id_len || !notification_copy(id_buf, sizeof(id_buf), id, id_len)) return MU_ERR_ARG;
+  if (g_notification_test) {
+    MuTestNotification *n = test_notification_slot(id_buf, 0);
+    if (n) memset(n, 0, sizeof(*n));
+    return MU_OK;
+  }
+  if (notification_bus_open() != MU_OK) return MU_ERR_PLATFORM;
+  DBusMessage *m = dbus_message_new_method_call(PORTAL_NAME, PORTAL_PATH,
+    "org.freedesktop.portal.Notification", "RemoveNotification");
+  if (!m) return MU_ERR_PLATFORM;
+  const char *id_arg = id_buf;
+  dbus_message_append_args(m, DBUS_TYPE_STRING, &id_arg, DBUS_TYPE_INVALID);
+  dbus_message_set_no_reply(m, TRUE);
+  dbus_bool_t sent = dbus_connection_send(g_notification_bus, m, NULL);
+  dbus_message_unref(m);
+  if (!sent) return MU_ERR_PLATFORM;
+  dbus_connection_flush(g_notification_bus);
+  return dbus_connection_get_is_connected(g_notification_bus) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+static void notification_unwrap(DBusMessageIter *value) {
+  while (dbus_message_iter_get_arg_type(value) == DBUS_TYPE_VARIANT) {
+    DBusMessageIter nested;
+    dbus_message_iter_recurse(value, &nested);
+    *value = nested;
+  }
+}
+
+static void notification_read_platform(DBusMessageIter *value) {
+  notification_unwrap(value);
+  if (dbus_message_iter_get_arg_type(value) != DBUS_TYPE_ARRAY) return;
+  DBusMessageIter entries;
+  dbus_message_iter_recurse(value, &entries);
+  while (dbus_message_iter_get_arg_type(&entries) == DBUS_TYPE_DICT_ENTRY) {
+    DBusMessageIter entry;
+    dbus_message_iter_recurse(&entries, &entry);
+    const char *key = NULL;
+    if (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_STRING)
+      dbus_message_iter_get_basic(&entry, &key);
+    if (dbus_message_iter_next(&entry) &&
+        dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_VARIANT) {
+      DBusMessageIter variant;
+      dbus_message_iter_recurse(&entry, &variant);
+      if (key && strcmp(key, "activation-token") == 0 &&
+          dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_STRING) {
+        const char *token = NULL;
+        dbus_message_iter_get_basic(&variant, &token);
+        SDL_strlcpy(g_notification_activation_token, token ? token : "",
+                    sizeof(g_notification_activation_token));
+      }
+    }
+    dbus_message_iter_next(&entries);
+  }
+}
+
+static int notification_read_action(DBusMessage *m) {
+  DBusMessageIter it;
+  if (!dbus_message_iter_init(m, &it) || dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_STRING)
+    return 0;
+  const char *id = NULL, *action = NULL;
+  dbus_message_iter_get_basic(&it, &id);
+  if (!dbus_message_iter_next(&it) || dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_STRING) return 0;
+  dbus_message_iter_get_basic(&it, &action);
+  if (!dbus_message_iter_next(&it) || dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_ARRAY) return 0;
+  SDL_strlcpy(g_notification_action_id, id ? id : "", sizeof(g_notification_action_id));
+  SDL_strlcpy(g_notification_action_name, action ? action : "", sizeof(g_notification_action_name));
+  g_notification_action_target[0] = '\0';
+  g_notification_activation_token[0] = '\0';
+  DBusMessageIter values;
+  dbus_message_iter_recurse(&it, &values);
+  while (dbus_message_iter_get_arg_type(&values) == DBUS_TYPE_VARIANT) {
+    DBusMessageIter value;
+    dbus_message_iter_recurse(&values, &value);
+    notification_unwrap(&value);
+    if (!g_notification_action_target[0] && dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_STRING) {
+      const char *target = NULL;
+      dbus_message_iter_get_basic(&value, &target);
+      SDL_strlcpy(g_notification_action_target, target ? target : "", sizeof(g_notification_action_target));
+    } else {
+      notification_read_platform(&value);
+    }
+    dbus_message_iter_next(&values);
+  }
+  g_notification_action_ready = 1;
+  return 1;
+}
+
+// Pull one activation without blocking. The TS loop drains repeatedly and
+// invokes application listeners on its render thread.
+int mu_notification_poll(void) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (g_notification_action_ready) return 1;
+  if (g_notification_test || !g_notification_bus) return 0;
+  if (!dbus_connection_read_write(g_notification_bus, 0)) {
+    notification_bus_close();
+    return MU_ERR_PLATFORM;
+  }
+  DBusMessage *m;
+  while ((m = dbus_connection_pop_message(g_notification_bus))) {
+    int action = dbus_message_is_signal(m, "org.freedesktop.portal.Notification", "ActionInvoked")
+      ? notification_read_action(m) : 0;
+    dbus_message_unref(m);
+    if (action) return 1;
+  }
+  return 0;
+}
+
+int mu_notification_action_byte(int which, int pos) {
+  if (!g_notification_action_ready || pos < 0) return MU_ERR_ARG;
+  const char *value = which == 0 ? g_notification_action_id
+                    : which == 1 ? g_notification_action_name
+                    : which == 2 ? g_notification_action_target
+                    : which == 3 ? g_notification_activation_token : NULL;
+  if (!value) return MU_ERR_ARG;
+  size_t len = strlen(value);
+  if ((size_t)pos >= len) return -1;
+  return (unsigned char)value[pos];
+}
+
+int mu_notification_action_take(void) {
+  if (!g_notification_action_ready) return MU_ERR_ARG;
+  g_notification_action_ready = 0;
+  return MU_OK;
+}
+
+int mu_notification_test_count(void) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (!g_notification_test) return MU_ERR_ARG;
+  int count = 0;
+  for (int i = 0; i < MU_MAX_TEST_NOTIFICATION; i++) if (g_test_notification[i].used) count++;
+  return count;
+}
+
+static MuTestNotification *test_notification_nth(int index) {
+  for (int i = 0; i < MU_MAX_TEST_NOTIFICATION; i++) {
+    if (!g_test_notification[i].used) continue;
+    if (index-- == 0) return &g_test_notification[i];
+  }
+  return NULL;
+}
+
+int mu_notification_test_byte(int index, int which, int pos) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (!g_notification_test || pos < 0) return MU_ERR_ARG;
+  MuTestNotification *n = test_notification_nth(index);
+  if (!n) return MU_ERR_ARG;
+  const char *value = which == 0 ? n->id : which == 1 ? n->title
+                    : which == 2 ? n->body : which == 3 ? n->target : NULL;
+  if (which == 4) return pos == 0 ? n->priority : -1;
+  if (!value) return MU_ERR_ARG;
+  size_t len = strlen(value);
+  return (size_t)pos < len ? (unsigned char)value[pos] : -1;
+}
+
+int mu_notification_test_invoke(const uint8_t *id, size_t id_len,
+                                const uint8_t *action, size_t action_len,
+                                const uint8_t *target, size_t target_len) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (!g_notification_test) return MU_ERR_ARG;
+  if (g_notification_action_ready) return MU_ERR_FULL;
+  if (!id_len || !action_len) return MU_ERR_ARG;
+  if (!notification_copy(g_notification_action_id, sizeof(g_notification_action_id), id, id_len) ||
+      !notification_copy(g_notification_action_name, sizeof(g_notification_action_name), action, action_len) ||
+      !notification_copy(g_notification_action_target, sizeof(g_notification_action_target), target, target_len))
+    return MU_ERR_ARG;
+  g_notification_activation_token[0] = '\0';
+  g_notification_action_ready = 1;
+  return MU_OK;
+}
+
 static int win_handle_from_id(Uint32 id) {
   for (int i = 0; i < MU_MAX_WIN; i++)
     if (g_win[i].used && g_win[i].id == id) return mu_pack(i, g_win[i].gen);
@@ -2547,6 +2878,13 @@ int mu_mem_kb(int which) {
 int mu_rss_kb(void) { return mu_mem_kb(MU_MEM_RSS); }
 
 int mu_quit(void) {
+  notification_bus_close();
+  memset(g_test_notification, 0, sizeof(g_test_notification));
+  g_notification_action_ready = 0;
+  g_notification_action_id[0] = '\0';
+  g_notification_action_name[0] = '\0';
+  g_notification_action_target[0] = '\0';
+  g_notification_activation_token[0] = '\0';
   for (int i = 0; i < MU_MAX_RECORD; i++)
     if (g_record[i].used) record_release(&g_record[i], 0);
   if (g_record_devices) { SDL_free(g_record_devices); g_record_devices = NULL; }
@@ -2563,5 +2901,6 @@ int mu_quit(void) {
   for (int i = 0; i < MU_MAX_WIN; i++)
     if (g_win[i].used) { SDL_DestroyRenderer(g_win[i].r); SDL_DestroyWindow(g_win[i].w); g_win[i].used = 0; }
   if (g_ready) { TTF_Quit(); SDL_Quit(); g_ready = 0; }
+  g_notification_test = 0;
   return MU_OK;
 }

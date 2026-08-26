@@ -265,6 +265,38 @@ newline-separated paths (none to cancel), `pickfail:` with a reason, and
 queue, so what is under test is the path a real answer takes. `tests/files`
 covers the native boundary; `tests/files.sh` drives `apps/attach`.
 
+## Notifications
+
+`runtime/notifications.ts` posts, replaces, and removes native desktop
+notifications through the
+[XDG Desktop Portal Notification interface](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html).
+Create `NotificationOptions`, then call `postNotification(id, options)`; using
+the same bounded application-owned ID replaces the previous notification.
+`removeNotification(id)` withdraws it. Both return `""` after the request is
+queued to the session bus or a recoverable error string when no notification
+transport is available. As the portal specifies, successful transport cannot
+tell an application whether desktop policy actually presented the notification.
+
+An optional `options.target` adds a non-exported default action.
+`onNotificationAction(listener)` receives its ID, action name, target, and any
+XDG activation token on Mullion's render thread. A listener can update its own
+navigation state and call `activateWindow()` to request that the compositor
+raise the application; window-manager focus policy still has the final say.
+Title, body, ID, and target sizes are bounded before crossing D-Bus. Mullion
+does not retain production notification bodies: the portal owns presentation,
+replacement, and persistence.
+
+Portal notifications that must activate an application after it has exited
+also require the installed binary and `.desktop` entry to use a desktop-known
+application ID. A bare development binary receives actions while its private
+bus connection is alive but cannot promise restart activation.
+
+`MULLION_NOTIFICATION_TEST=1` swaps the portal for a fixed 16-ID backend. The
+drive verb `notify:id,target` injects the same activation object the application
+loop would pull from `ActionInvoked`; `tests/notifications` covers validation,
+replacement, removal, bounded capacity, UTF-8, action delivery, window raising,
+and shutdown cleanup.
+
 ## Images
 
 `<image src>` reads PNG, JPEG, GIF and WebP; content decides, not the
@@ -473,7 +505,8 @@ top-level windows from one process, OS-window focus state and callbacks, timers
 and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
 the desktop file chooser and file drops, audio and video playback with bounded
-asynchronous waveform peaks, anchored popovers for menus and pickers.
+asynchronous waveform peaks, anchored popovers for menus and pickers, and native
+desktop notifications with activation callbacks and window-raise requests.
 Native microphone recording, input enumeration and selection are also present.
 
 Not yet: IME preedit, right-to-left text, accessibility,
