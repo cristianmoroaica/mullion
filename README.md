@@ -293,6 +293,9 @@ for probing a file before deciding what to render.
 `Player` with `play()`, `pause()`, `seek(seconds)`, `duration()`,
 `currentTime()`, `rate()`, `setRate(rate)`, `state()` (loading, paused,
 playing, ended, failed), `onReady`, `onEnded`, `onError` and `dispose()`.
+`requestWaveform(bins)` asynchronously asks for 8 through 256 normalized peak
+bins; `waveform()`, `waveformState()`, `waveformError()`, `onWaveform` and
+`onWaveformError` expose the independent result without making playback fail.
 Playback rate is adjustable from 0.25x through 4x and remains in effect across
 pause, seek and replay. A `<video player={p}>`
 element draws the picture, laid out like an image -- the frame's own size
@@ -312,6 +315,15 @@ render thread between events and paint, so what a callback sets is what the
 next frame shows; while audio plays the clock itself redraws ten times a second
 so a progress bar moves.
 
+Waveform analysis is lazy and owned by the same `Player`. A separate FFmpeg
+decoder worker reads audio-only or audio+video files without blocking the
+render loop. It retains no PCM: ten-millisecond peaks enter a fixed 4,096-bin
+summary, which compacts adjacent pairs as a recording grows and finally reduces
+into the caller's requested bins, each in the documented 0..1 range. Closing a
+player cancels and joins its worker before the generation-tagged slot can be
+reused. This adds fixed native memory per requested waveform rather than memory
+proportional to the recording's duration.
+
 The end holds the last frame (`keep-open`) and is reported once; `play()`
 from there starts over. A seek is absolute and frame-exact, and `seeking()`
 stays true until mpv has restarted from it -- the clock reads the target at
@@ -325,8 +337,9 @@ refused as full rather than started.
 
 `MULLION_MEDIA_TEST=1` routes audio to mpv's null output with the clock still
 running, which is how `tests/media.sh` plays files it generates with ffmpeg
-on the spot -- a clip whose halves are red and blue, a tone, a text file --
-and checks the frames it captures, on a machine with no sound card.
+on the spot -- a clip whose halves are red and blue, quiet/loud shaped audio,
+a tone, a text file -- and checks decoded frames, waveform bounds and envelope,
+worker disposal, and the high-level callback on a machine with no sound card.
 
 ## Recording
 
@@ -459,8 +472,8 @@ with optional font fallback, colour emoji scaled to the line, PNG, JPEG, GIF and
 top-level windows from one process, OS-window focus state and callbacks, timers
 and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
-the desktop file chooser and file drops, audio and video playback, anchored
-popovers for menus and pickers.
+the desktop file chooser and file drops, audio and video playback with bounded
+asynchronous waveform peaks, anchored popovers for menus and pickers.
 Native microphone recording, input enumeration and selection are also present.
 
 Not yet: IME preedit, right-to-left text, accessibility,

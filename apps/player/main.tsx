@@ -7,6 +7,7 @@ import { Config, run } from "../../runtime/app.js";
 import { ENDED, FAILED, LOADING, PLAYING, Player, open } from "../../runtime/media.js";
 
 const file = process.env["MULLION_MEDIA_FILE"] ?? "";
+const waveformTest = process.env["MULLION_WAVEFORM_TEST"] !== undefined;
 const player: Player = open(file);
 player.onReady = () => {
   console.log("ready " + String(Math.round(player.duration() * 1000)) + "ms " +
@@ -14,6 +15,17 @@ player.onReady = () => {
 };
 player.onEnded = () => { console.log("ended"); };
 player.onError = (reason: string) => { console.log("error: " + reason); };
+if (waveformTest) {
+  player.onWaveform = (peaks: number[]) => {
+    let quiet = 0;
+    let loud = 0;
+    for (let i = 0; i < 8; i++) quiet = Math.max(quiet, peaks[i]!);
+    for (let i = 12; i < peaks.length; i++) loud = Math.max(loud, peaks[i]!);
+    console.log("waveform " + String(peaks.length) + " " + String(quiet) + " " + String(loud));
+  };
+  player.onWaveformError = (reason: string) => { console.log("waveform error: " + reason); };
+  player.requestWaveform(20);
+}
 
 function clock(seconds: number): string {
   const total = Math.floor(seconds);

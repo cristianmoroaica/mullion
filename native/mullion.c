@@ -19,6 +19,9 @@
 #include <webp/decode.h>
 #include <mpv/client.h>
 #include <mpv/render.h>
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/samplefmt.h>
 #include <webp/demux.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -949,6 +952,7 @@ int mu_image_count(void) {
 //
 // MULLION_MEDIA_TEST routes audio to mpv's null output: the clock still runs
 // in real time, nothing reaches a device, and a test needs no sound card.
+#define MU_WAVE_MAX_BINS 256
 typedef struct {
   mpv_handle         *h;
   mpv_render_context *rc;
@@ -963,6 +967,14 @@ typedef struct {
   int                 seeking;           // a seek was issued and mpv has not restarted from it
   int                 frames;            // frames uploaded so far
   char                err[160];
+  char                path[1024];
+  SDL_Thread         *wave_thread;
+  SDL_AtomicInt       wave_state;         // 0 absent, 1 working, 2 ready, -1 failed
+  SDL_AtomicInt       wave_cancel;
+  int                 wave_bins;
+  int                 wave_count;
+  int                 wave_peak[MU_WAVE_MAX_BINS];
+  char                wave_err[160];
   SDL_AtomicInt       woke;
 } MuMedia;
 
@@ -986,6 +998,206 @@ static void media_wake(void *ctx) {
   SDL_zero(e);
   e.type = g_media_event;
   SDL_PushEvent(&e);
+}
+
+// Waveform analysis is deliberately separate from playback's clock. It runs
+// once, lazily, on a worker and retains peaks rather than PCM: 4,096 ten-ms
+// source buckets compact pairwise as a file grows, then reduce into the
+// caller's at-most-256 bins. Long recordings therefore cost fixed memory.
+#define MU_WAVE_SOURCE_BINS 4096
+typedef struct {
+  int peak[MU_WAVE_SOURCE_BINS];
+  int count;
+  int group;
+  int pending_count;
+  int pending_peak;
+  int window_samples;
+  int window_count;
+  int window_peak;
+} MuWaveSource;
+
+static void wave_compact(MuWaveSource *s) {
+  int out = 0;
+  for (int i = 0; i < s->count; i += 2) {
+    int peak = s->peak[i];
+    if (i + 1 < s->count && s->peak[i + 1] > peak) peak = s->peak[i + 1];
+    s->peak[out++] = peak;
+  }
+  s->count = out;
+  if (s->group <= 0x3fffffff) s->group *= 2;
+}
+
+static void wave_append(MuWaveSource *s, int peak) {
+  if (s->count >= MU_WAVE_SOURCE_BINS) wave_compact(s);
+  s->peak[s->count++] = peak;
+}
+
+static void wave_push_window(MuWaveSource *s, int peak) {
+  if (peak > s->pending_peak) s->pending_peak = peak;
+  s->pending_count++;
+  if (s->pending_count >= s->group) {
+    wave_append(s, s->pending_peak);
+    s->pending_count = 0;
+    s->pending_peak = 0;
+  }
+}
+
+static void wave_flush_window(MuWaveSource *s) {
+  if (s->window_count > 0) wave_push_window(s, s->window_peak);
+  s->window_count = 0;
+  s->window_peak = 0;
+}
+
+static int wave_sample_x1000(const uint8_t *p, enum AVSampleFormat fmt) {
+  double value = 0.0;
+  if (fmt == AV_SAMPLE_FMT_U8) {
+    value = ((double)*p - 128.0) / 128.0;
+  } else if (fmt == AV_SAMPLE_FMT_S16) {
+    int16_t sample; SDL_memcpy(&sample, p, sizeof(sample));
+    value = (double)sample / 32768.0;
+  } else if (fmt == AV_SAMPLE_FMT_S32) {
+    int32_t sample; SDL_memcpy(&sample, p, sizeof(sample));
+    value = (double)sample / 2147483648.0;
+  } else if (fmt == AV_SAMPLE_FMT_S64) {
+    int64_t sample; SDL_memcpy(&sample, p, sizeof(sample));
+    value = (double)sample / 9223372036854775808.0;
+  } else if (fmt == AV_SAMPLE_FMT_FLT) {
+    float sample; SDL_memcpy(&sample, p, sizeof(sample)); value = sample;
+  } else if (fmt == AV_SAMPLE_FMT_DBL) {
+    double sample; SDL_memcpy(&sample, p, sizeof(sample)); value = sample;
+  }
+  if (value < 0.0) value = -value;
+  if (value >= 1.0) return 1000;
+  return (int)(value * 1000.0 + 0.5);
+}
+
+static int wave_frame(MuWaveSource *s, const AVFrame *frame) {
+  enum AVSampleFormat fmt = (enum AVSampleFormat)frame->format;
+  enum AVSampleFormat packed = av_get_packed_sample_fmt(fmt);
+  int bytes = av_get_bytes_per_sample(packed);
+  int channels = frame->ch_layout.nb_channels;
+  int rate = frame->sample_rate;
+  if (bytes <= 0 || channels <= 0 || rate <= 0 || !frame->extended_data) return -1;
+  int window = rate / 100;
+  if (window < 1) window = 1;
+  if (s->window_samples != 0 && s->window_samples != window) wave_flush_window(s);
+  s->window_samples = window;
+  int planar = av_sample_fmt_is_planar(fmt);
+  for (int i = 0; i < frame->nb_samples; i++) {
+    int peak = 0;
+    for (int channel = 0; channel < channels; channel++) {
+      const uint8_t *p = planar
+        ? frame->extended_data[channel] + (size_t)i * (size_t)bytes
+        : frame->extended_data[0] + ((size_t)i * (size_t)channels + (size_t)channel) * (size_t)bytes;
+      int sample = wave_sample_x1000(p, packed);
+      if (sample > peak) peak = sample;
+    }
+    if (peak > s->window_peak) s->window_peak = peak;
+    if (++s->window_count >= s->window_samples) wave_flush_window(s);
+  }
+  return 0;
+}
+
+static void wave_error(MuMedia *m, const char *action, int code) {
+  char detail[96];
+  if (code < 0 && av_strerror(code, detail, sizeof(detail)) == 0)
+    SDL_snprintf(m->wave_err, sizeof(m->wave_err), "%s: %s", action, detail);
+  else
+    SDL_snprintf(m->wave_err, sizeof(m->wave_err), "%s", action);
+  SDL_SetAtomicInt(&m->wave_state, -1);
+  media_wake(m);
+}
+
+static int media_wave_thread(void *data) {
+  MuMedia *m = (MuMedia *)data;
+  AVFormatContext *format = NULL;
+  AVCodecContext *decoder = NULL;
+  AVPacket *packet = NULL;
+  AVFrame *frame = NULL;
+  MuWaveSource source;
+  SDL_zero(source); source.group = 1;
+  const char *failed = NULL;
+  int failure_code = 0;
+  int cancelled = 0;
+
+  int rc = avformat_open_input(&format, m->path, NULL, NULL);
+  if (rc < 0) { failed = "waveform open"; failure_code = rc; goto done; }
+  rc = avformat_find_stream_info(format, NULL);
+  if (rc < 0) { failed = "waveform stream info"; failure_code = rc; goto done; }
+  int stream = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+  if (stream < 0) { failed = "media has no audio stream"; failure_code = stream; goto done; }
+  const AVCodec *codec = avcodec_find_decoder(format->streams[stream]->codecpar->codec_id);
+  if (!codec) { failed = "waveform decoder is unavailable"; goto done; }
+  decoder = avcodec_alloc_context3(codec);
+  if (!decoder) { failed = "waveform decoder allocation failed"; goto done; }
+  rc = avcodec_parameters_to_context(decoder, format->streams[stream]->codecpar);
+  if (rc < 0) { failed = "waveform decoder setup"; failure_code = rc; goto done; }
+  rc = avcodec_open2(decoder, codec, NULL);
+  if (rc < 0) { failed = "waveform decoder open"; failure_code = rc; goto done; }
+  packet = av_packet_alloc(); frame = av_frame_alloc();
+  if (!packet || !frame) { failed = "waveform frame allocation failed"; goto done; }
+
+  while ((rc = av_read_frame(format, packet)) >= 0) {
+    if (SDL_GetAtomicInt(&m->wave_cancel)) { cancelled = 1; break; }
+    if (packet->stream_index == stream) {
+      rc = avcodec_send_packet(decoder, packet);
+      if (rc < 0 && rc != AVERROR(EAGAIN)) {
+        failed = "waveform decode input"; failure_code = rc;
+        av_packet_unref(packet); goto done;
+      }
+      for (;;) {
+        rc = avcodec_receive_frame(decoder, frame);
+        if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) break;
+        if (rc < 0) { failed = "waveform decode"; failure_code = rc; av_packet_unref(packet); goto done; }
+        if (wave_frame(&source, frame) < 0) {
+          failed = "waveform sample format is unsupported";
+          av_frame_unref(frame); av_packet_unref(packet); goto done;
+        }
+        av_frame_unref(frame);
+        if (SDL_GetAtomicInt(&m->wave_cancel)) { cancelled = 1; break; }
+      }
+    }
+    av_packet_unref(packet);
+    if (cancelled) break;
+  }
+  if (!cancelled && rc != AVERROR_EOF) {
+    failed = "waveform read"; failure_code = rc; goto done;
+  }
+  if (!cancelled) {
+    rc = avcodec_send_packet(decoder, NULL);
+    if (rc < 0 && rc != AVERROR_EOF) { failed = "waveform decoder flush"; failure_code = rc; goto done; }
+    for (;;) {
+      rc = avcodec_receive_frame(decoder, frame);
+      if (rc == AVERROR_EOF || rc == AVERROR(EAGAIN)) break;
+      if (rc < 0) { failed = "waveform decode flush"; failure_code = rc; goto done; }
+      if (wave_frame(&source, frame) < 0) {
+        failed = "waveform sample format is unsupported"; av_frame_unref(frame); goto done;
+      }
+      av_frame_unref(frame);
+    }
+    wave_flush_window(&source);
+    if (source.pending_count > 0) wave_append(&source, source.pending_peak);
+    if (source.count == 0) { failed = "audio stream contains no samples"; goto done; }
+
+    int count = source.count < m->wave_bins ? source.count : m->wave_bins;
+    SDL_memset(m->wave_peak, 0, sizeof(m->wave_peak));
+    for (int i = 0; i < source.count; i++) {
+      int bin = (int)((int64_t)i * count / source.count);
+      if (bin >= count) bin = count - 1;
+      if (source.peak[i] > m->wave_peak[bin]) m->wave_peak[bin] = source.peak[i];
+    }
+    m->wave_count = count;
+    SDL_SetAtomicInt(&m->wave_state, 2);
+    media_wake(m);
+  }
+
+done:
+  if (frame) av_frame_free(&frame);
+  if (packet) av_packet_free(&packet);
+  if (decoder) avcodec_free_context(&decoder);
+  if (format) avformat_close_input(&format);
+  if (!cancelled && failed) wave_error(m, failed, failure_code);
+  return 0;
 }
 
 // Give the player a frame surface of `w` by `h`, replacing any it has. An
@@ -1089,6 +1301,11 @@ static void media_release(MuMedia *m) {
   // Order matters: the render context must go before the core, and the core
   // must be fully torn down before the slot can be reused -- its threads may
   // still call media_wake until then.
+  if (m->wave_thread) {
+    SDL_SetAtomicInt(&m->wave_cancel, 1);
+    SDL_WaitThread(m->wave_thread, NULL);
+    m->wave_thread = NULL;
+  }
   if (m->rc) mpv_render_context_free(m->rc);
   if (m->h) mpv_terminate_destroy(m->h);
   if (m->tex) SDL_DestroyTexture(m->tex);
@@ -1096,6 +1313,10 @@ static void media_release(MuMedia *m) {
   m->rc = NULL; m->h = NULL; m->tex = NULL; m->buf = NULL;
   m->used = 0; m->loaded = 0; m->failed = 0; m->ended = 0; m->seeking = 0;
   m->w = 0; m->h_px = 0; m->frames = 0; m->err[0] = '\0';
+  m->path[0] = '\0'; m->wave_bins = 0; m->wave_count = 0; m->wave_err[0] = '\0';
+  SDL_memset(m->wave_peak, 0, sizeof(m->wave_peak));
+  SDL_SetAtomicInt(&m->wave_state, 0);
+  SDL_SetAtomicInt(&m->wave_cancel, 0);
 }
 
 // Open a local file for playback into `win`. The player starts paused;
@@ -1138,8 +1359,12 @@ int mu_media_open(int win, const uint8_t *path, size_t len) {
   if (mpv_render_context_create(&rc, h, params) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
 
   m->h = h; m->rc = rc; m->win = win;
+  SDL_strlcpy(m->path, buf, sizeof(m->path));
   m->gen = (m->gen + 1) & 0x7ffff;
   m->used = 1;
+  m->wave_thread = NULL; m->wave_bins = 0; m->wave_count = 0; m->wave_err[0] = '\0';
+  SDL_SetAtomicInt(&m->wave_state, 0);
+  SDL_SetAtomicInt(&m->wave_cancel, 0);
   SDL_SetAtomicInt(&m->woke, 0);
   mpv_set_wakeup_callback(h, media_wake, m);
   mpv_render_context_set_update_callback(rc, media_wake, m);
@@ -1247,6 +1472,53 @@ int mu_media_error_byte(int media, int i) {
   if (!m) return MU_ERR_HANDLE;
   if (i < 0 || (size_t)i >= SDL_strlen(m->err)) return -1;
   return (unsigned char)m->err[i];
+}
+
+// Start one lazy analysis. Repeating the same request is idempotent; changing
+// its shape would race readers and is refused. The worker owns no playback
+// state, and closing the player cancels and joins it before the slot is reused.
+int mu_media_waveform_start(int media, int bins) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (bins < 8 || bins > MU_WAVE_MAX_BINS) return MU_ERR_ARG;
+  int state = SDL_GetAtomicInt(&m->wave_state);
+  if (state != 0) return bins == m->wave_bins ? MU_OK : MU_ERR_ARG;
+  m->wave_bins = bins; m->wave_count = 0; m->wave_err[0] = '\0';
+  SDL_SetAtomicInt(&m->wave_cancel, 0);
+  SDL_SetAtomicInt(&m->wave_state, 1);
+  m->wave_thread = SDL_CreateThread(media_wave_thread, "mullion-waveform", m);
+  if (!m->wave_thread) {
+    SDL_snprintf(m->wave_err, sizeof(m->wave_err), "could not start waveform worker");
+    SDL_SetAtomicInt(&m->wave_state, -1);
+    return MU_ERR_PLATFORM;
+  }
+  return MU_OK;
+}
+
+int mu_media_waveform_state(int media) {
+  MuMedia *m = media_of(media);
+  return m ? SDL_GetAtomicInt(&m->wave_state) : MU_ERR_HANDLE;
+}
+
+int mu_media_waveform_count(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  return SDL_GetAtomicInt(&m->wave_state) == 2 ? m->wave_count : 0;
+}
+
+int mu_media_waveform_peak_x1000(int media, int bin) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (SDL_GetAtomicInt(&m->wave_state) != 2 || bin < 0 || bin >= m->wave_count)
+    return MU_ERR_ARG;
+  return m->wave_peak[bin];
+}
+
+int mu_media_waveform_error_byte(int media, int i) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  if (i < 0 || (size_t)i >= SDL_strlen(m->wave_err)) return -1;
+  return (unsigned char)m->wave_err[i];
 }
 
 // Same contract as mu_image_draw. Before the first frame, and for audio,

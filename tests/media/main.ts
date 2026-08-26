@@ -10,7 +10,8 @@ import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
   mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
   mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
-  mediaState, mediaTimeMs, mediaWidth
+  mediaState, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
+  mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "../../runtime/native.js";
 
 let passed = 0;
@@ -57,6 +58,21 @@ ok("duration is the file's", near(mediaDurationMs(clip), 2000, 80), String(media
 ok("frame size is the file's", mediaWidth(clip) === 64 && mediaHeight(clip) === 48,
    String(mediaWidth(clip)) + "x" + String(mediaHeight(clip)));
 ok("no failure text while nothing failed", mediaError(clip) === "", mediaError(clip));
+ok("waveform bins below the bound are refused", mediaWaveformStart(clip, 7) === ERR_ARG, "");
+ok("waveform bins above the bound are refused", mediaWaveformStart(clip, 257) === ERR_ARG, "");
+ok("audio+video waveform analysis starts", mediaWaveformStart(clip, 16) === 0, "");
+ok("audio+video waveform becomes ready", until(clip, () => mediaWaveformState(clip) === 2, 5000),
+   mediaWaveformError(clip));
+ok("audio+video waveform has the requested bins", mediaWaveformCount(clip) === 16,
+   String(mediaWaveformCount(clip)));
+ok("the same waveform request is idempotent", mediaWaveformStart(clip, 16) === 0, "");
+ok("a different second waveform shape is refused", mediaWaveformStart(clip, 32) === ERR_ARG, "");
+let clipWaveBounded = true;
+for (let i = 0; i < mediaWaveformCount(clip); i++) {
+  const peak = mediaWaveformPeakX1000(clip, i);
+  if (peak < 0 || peak > 1000) clipWaveBounded = false;
+}
+ok("every audio+video peak is normalized", clipWaveBounded, "");
 
 ok("the first frame arrives while paused", until(clip, () => mediaFrames(clip) > 0, 3000), String(mediaFrames(clip)));
 ok("nothing is seeking yet", !mediaSeeking(clip), "");
@@ -145,6 +161,26 @@ ok("2x advances the clock faster", nowMs() - toneStarted < 1300,
    String(nowMs() - toneStarted) + "ms");
 mediaClose(tone);
 ok("setting rate on a closed handle is stale", mediaSetRate(tone, 1000) === ERR_HANDLE, "");
+
+// --- bounded waveform content. The generated file is quiet for one second,
+// then loud for one second; returned bins must describe that actual envelope.
+const shaped = mediaOpen(win, at("wave.ogg"));
+ok("shaped audio loads", until(shaped, () => mediaState(shaped) === MEDIA_PAUSED, 5000), mediaError(shaped));
+ok("audio-only waveform analysis starts", mediaWaveformStart(shaped, 20) === 0, "");
+ok("audio-only waveform becomes ready", until(shaped, () => mediaWaveformState(shaped) === 2, 5000),
+   mediaWaveformError(shaped));
+ok("audio-only waveform returns twenty bins", mediaWaveformCount(shaped) === 20,
+   String(mediaWaveformCount(shaped)));
+let quietPeak = 0;
+let loudPeak = 0;
+for (let i = 0; i < 8; i++) quietPeak = Math.max(quietPeak, mediaWaveformPeakX1000(shaped, i));
+for (let i = 12; i < 20; i++) loudPeak = Math.max(loudPeak, mediaWaveformPeakX1000(shaped, i));
+ok("waveform distinguishes quiet and loud sections", loudPeak > 50 && loudPeak > quietPeak * 8,
+   "quiet " + String(quietPeak) + " loud " + String(loudPeak));
+ok("ready waveform has no error", mediaWaveformError(shaped) === "", mediaWaveformError(shaped));
+mediaClose(shaped);
+ok("waveform access after disposal is stale", mediaWaveformState(shaped) === ERR_HANDLE, "");
+
 const mp3 = mediaOpen(win, at("tone.mp3"));
 ok("mp3 loads", until(mp3, () => mediaState(mp3) === MEDIA_PAUSED, 5000), mediaError(mp3));
 ok("mp3 duration is the file's", near(mediaDurationMs(mp3), 1500, 120), String(mediaDurationMs(mp3)));
@@ -165,6 +201,10 @@ ok("and says the format is not recognised", mediaError(text).indexOf("format") >
 mediaClose(text);
 
 // --- disposal and limits
+const cancelledWave = mediaOpen(win, at("clip.mp4"));
+ok("a disposable waveform worker starts", mediaWaveformStart(cancelledWave, 64) === 0, "");
+ok("closing joins a waveform worker safely", mediaClose(cancelledWave) === 0, "");
+ok("the joined waveform handle is stale", mediaWaveformState(cancelledWave) === ERR_HANDLE, "");
 ok("closing works", mediaClose(clip) === 0, "");
 ok("a closed handle is stale", mediaState(clip) === ERR_HANDLE && mediaClose(clip) === ERR_HANDLE, String(mediaState(clip)));
 ok("nothing is left open", mediaCount() === 0, String(mediaCount()));

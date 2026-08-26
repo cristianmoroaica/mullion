@@ -74,6 +74,11 @@ declare function muMediaHeight(m: number): number;
 declare function muMediaFrames(m: number): number;
 declare function muMediaSeeking(m: number): number;
 declare function muMediaErrorByte(m: number, i: number): number;
+declare function muMediaWaveformStart(m: number, bins: number): number;
+declare function muMediaWaveformState(m: number): number;
+declare function muMediaWaveformCount(m: number): number;
+declare function muMediaWaveformPeakX1000(m: number, bin: number): number;
+declare function muMediaWaveformErrorByte(m: number, i: number): number;
 declare function muMediaDraw(win: number, m: number, x: number, y: number, w: number, h: number,
                              sx: number, sy: number, sw: number, sh: number, alpha: number): number;
 declare function muMediaClose(m: number): number;
@@ -308,6 +313,29 @@ export function mediaError(m: number): string {
   const bytes: number[] = [];
   for (let i = 0; ; i++) {
     const b = muMediaErrorByte(m, i);
+    if (b < 0) break;
+    bytes.push(b);
+  }
+  return decodeUtf8(bytes);
+}
+/** Start one asynchronous, player-owned waveform analysis. Eight through 256
+ *  peak bins are supported; repeating the same request is harmless. */
+export function mediaWaveformStart(m: number, bins: number): number {
+  return muMediaWaveformStart(m, bins);
+}
+/** 0 not requested, 1 analyzing, 2 ready, -1 failed. */
+export function mediaWaveformState(m: number): number { return muMediaWaveformState(m); }
+export function mediaWaveformCount(m: number): number {
+  return check(muMediaWaveformCount(m), "media waveform count");
+}
+/** One normalized peak, from 0 through 1000. */
+export function mediaWaveformPeakX1000(m: number, bin: number): number {
+  return check(muMediaWaveformPeakX1000(m, bin), "media waveform peak");
+}
+export function mediaWaveformError(m: number): string {
+  const bytes: number[] = [];
+  for (let i = 0; ; i++) {
+    const b = muMediaWaveformErrorByte(m, i);
     if (b < 0) break;
     bytes.push(b);
   }

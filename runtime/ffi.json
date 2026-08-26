@@ -435,6 +435,11 @@
     { "name": "muMediaFrames", "symbol": "mu_media_frames", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaSeeking", "symbol": "mu_media_seeking", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaErrorByte", "symbol": "mu_media_error_byte", "params": ["i32", "i32"], "returns": "i32" },
+    { "name": "muMediaWaveformStart", "symbol": "mu_media_waveform_start", "params": ["i32", "i32"], "returns": "i32" },
+    { "name": "muMediaWaveformState", "symbol": "mu_media_waveform_state", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaWaveformCount", "symbol": "mu_media_waveform_count", "params": ["i32"], "returns": "i32" },
+    { "name": "muMediaWaveformPeakX1000", "symbol": "mu_media_waveform_peak_x1000", "params": ["i32", "i32"], "returns": "i32" },
+    { "name": "muMediaWaveformErrorByte", "symbol": "mu_media_waveform_error_byte", "params": ["i32", "i32"], "returns": "i32" },
     { "name": "muMediaDraw", "symbol": "mu_media_draw", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "u8"], "returns": "i32" },
     { "name": "muMediaClose", "symbol": "mu_media_close", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaCount", "symbol": "mu_media_count", "params": [], "returns": "i32" },
@@ -631,6 +636,9 @@
     "dbus-1",
     "webp",
     "webpdemux",
-    "mpv"
+    "mpv",
+    "avformat",
+    "avcodec",
+    "avutil"
   ]
 }

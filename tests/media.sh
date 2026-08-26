@@ -20,6 +20,11 @@ ffmpeg -v error -y \
 ffmpeg -v error -y -i "$dir/clip.mp4" -c:v libvpx -b:v 200k -c:a libvorbis "$dir/clip.webm"
 ffmpeg -v error -y -f lavfi -i sine=frequency=440:duration=1.5 -c:a libvorbis "$dir/tone.ogg"
 ffmpeg -v error -y -f lavfi -i sine=frequency=440:duration=1.5 -c:a libmp3lame "$dir/tone.mp3"
+ffmpeg -v error -y \
+  -f lavfi -i sine=frequency=330:duration=1 \
+  -f lavfi -i sine=frequency=330:duration=1 \
+  -filter_complex '[0:a]volume=0.02[quiet];[1:a]volume=0.9[loud];[quiet][loud]concat=n=2:v=0:a=1[out]' \
+  -map '[out]' -c:a libvorbis "$dir/wave.ogg"
 printf 'this is not a media file\n' > "$dir/notmedia.txt"
 
 status=0
@@ -81,6 +86,19 @@ out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_MEDIA_TEST=1 MULLION_MEDIA_
 check "the app reports the rate it was given" "$(echo "$out" | sed -n 2p)" "rate 2"
 check "and at 2x the clip is over in the time" "$(echo "$out" | sed -n 3p)" "ended"
 check "no runtime errors at speed" "$(cat "$dir/app-err")" ""
+
+echo
+echo "media: waveform in the app"
+out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_MEDIA_TEST=1 MULLION_WAVEFORM_TEST=1 \
+  MULLION_MEDIA_FILE="$dir/wave.ogg" MULLION_DRIVE="wait:2000" \
+  MULLION_EXIT_AFTER=15 timeout 60 "$repo/out/player" 2>"$dir/app-err")
+wave_line=$(echo "$out" | grep '^waveform ' | head -1)
+check "the Player callback returns twenty peaks" "$(echo "$wave_line" | awk '{print $2}')" "20"
+quiet=$(echo "$wave_line" | awk '{print $3}')
+loud=$(echo "$wave_line" | awk '{print $4}')
+shape=$(awk -v q="$quiet" -v l="$loud" 'BEGIN { print (l > 0.05 && l > q * 8) ? "actual" : "flat" }')
+check "the Player callback preserves the actual envelope" "$shape" "actual"
+check "no runtime errors in waveform callback" "$(cat "$dir/app-err")" ""
 
 echo
 echo "media: a bad file in the app"

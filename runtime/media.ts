@@ -13,7 +13,8 @@ import {
   MEDIA_ENDED, MEDIA_FAILED, MEDIA_LOADING, MEDIA_PAUSED, MEDIA_PLAYING,
   errorName, mediaClose, mediaDurationMs, mediaError, mediaHeight, mediaOpen, mediaPause,
   mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
-  mediaState, mediaTimeMs, mediaWidth
+  mediaState, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
+  mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "./native.js";
 
 /** The file's streams are not known yet. */
@@ -27,6 +28,10 @@ export const ENDED = MEDIA_ENDED;
 export const FAILED = MEDIA_FAILED;
 /** Disposed. Nothing else is ever reported. */
 export const CLOSED = 4;
+export const WAVEFORM_NONE = 0;
+export const WAVEFORM_LOADING = 1;
+export const WAVEFORM_READY = 2;
+export const WAVEFORM_FAILED = -1;
 
 export class Player {
   path: string;
@@ -39,6 +44,10 @@ export class Player {
   onEnded: () => void = () => {};
   /** Called once if the file cannot be played, with the reason. */
   onError: (reason: string) => void = (reason: string) => {};
+  /** Called once when requested waveform peaks are ready. */
+  onWaveform: (peaks: number[]) => void = (peaks: number[]) => {};
+  /** Called once if independent waveform analysis fails. Playback can remain usable. */
+  onWaveformError: (reason: string) => void = (reason: string) => {};
 
   // Bookkeeping for tick(): the last state reported, the clock as of the last
   // redraw, and whether a play was asked for before the file could be opened.
@@ -46,6 +55,9 @@ export class Player {
   lastTimeMs: number = 0;
   wantPlay: boolean = false;
   wantedRate: number = 1;
+  wantedWaveBins: number = 0;
+  lastWaveState: number = WAVEFORM_NONE;
+  waveFailure: string = "";
   failure: string = "";
   closed: boolean = false;
 
@@ -79,6 +91,39 @@ export class Player {
   /** A seek is still landing: `currentTime()` already reads the target while
    *  the picture may still show where playback was. */
   seeking(): boolean { return this.handle > 0 && mediaSeeking(this.handle); }
+
+  /** Start one bounded asynchronous peak analysis. The count is fixed for the
+   *  player and must be between 8 and 256. No decoded PCM is retained. */
+  requestWaveform(bins: number = 64): void {
+    if (this.closed || this.failure.length > 0 || bins < 8 || bins > 256) return;
+    if (this.wantedWaveBins !== 0 && this.wantedWaveBins !== bins) return;
+    this.wantedWaveBins = bins;
+    if (this.handle > 0) {
+      const rc = mediaWaveformStart(this.handle, bins);
+      if (rc < 0) this.waveFailure = errorName(rc);
+    }
+  }
+  /** 0 not requested, 1 analyzing, 2 ready, -1 failed. */
+  waveformState(): number {
+    if (this.waveFailure.length > 0) return WAVEFORM_FAILED;
+    if (this.wantedWaveBins === 0) return WAVEFORM_NONE;
+    if (this.handle < 0) return WAVEFORM_LOADING;
+    return mediaWaveformState(this.handle);
+  }
+  /** Normalized 0..1 peaks; empty until analysis is ready. */
+  waveform(): number[] {
+    if (this.handle < 0 || mediaWaveformState(this.handle) !== WAVEFORM_READY) return [];
+    const count = mediaWaveformCount(this.handle);
+    const peaks: number[] = [];
+    for (let i = 0; i < count; i++) peaks.push(mediaWaveformPeakX1000(this.handle, i) / 1000);
+    return peaks;
+  }
+  waveformError(): string {
+    if (this.waveFailure.length > 0) return this.waveFailure;
+    if (this.handle > 0 && mediaWaveformState(this.handle) === WAVEFORM_FAILED)
+      return mediaWaveformError(this.handle);
+    return "";
+  }
 
   /** Start, or resume; from the end, start over. Before the file is open the
    *  request is kept and honoured as soon as it is. */
@@ -128,9 +173,14 @@ function tryOpen(p: Player): void {
   if (h > 0) {
     p.handle = h;
     if (p.wantedRate !== 1) mediaSetRate(h, Math.round(p.wantedRate * 1000));
+    if (p.wantedWaveBins !== 0) {
+      const rc = mediaWaveformStart(h, p.wantedWaveBins);
+      if (rc < 0) p.waveFailure = errorName(rc);
+    }
     if (p.wantPlay) { p.wantPlay = false; mediaPlay(h); }
   } else {
     p.failure = errorName(h);
+    if (p.wantedWaveBins !== 0) p.waveFailure = p.failure;
   }
 }
 
@@ -171,6 +221,15 @@ export function tick(): boolean {
       if (was === LOADING && (s === PAUSED || s === PLAYING || s === ENDED) && ready !== null) ready();
       if (s === ENDED && ended !== null) ended();
       if (s === FAILED && failed !== null) failed(p.error());
+    }
+    const waveState = p.waveformState();
+    if (waveState !== p.lastWaveState) {
+      p.lastWaveState = waveState;
+      redraw = true;
+      const ready = p.onWaveform;
+      const failed = p.onWaveformError;
+      if (waveState === WAVEFORM_READY && ready !== null) ready(p.waveform());
+      if (waveState === WAVEFORM_FAILED && failed !== null) failed(p.waveformError());
     }
     // A progress bar has nothing else to wake it while audio plays, so the
     // clock itself is a reason to redraw, ten times a second.
