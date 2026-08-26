@@ -445,6 +445,7 @@
     { "name": "muRecordDurationMs", "symbol": "mu_record_duration_ms", "params": ["i32"], "returns": "i32" },
     { "name": "muRecordLevelX1000", "symbol": "mu_record_level_x1000", "params": ["i32"], "returns": "i32" },
     { "name": "muRecordStop", "symbol": "mu_record_stop", "params": ["i32"], "returns": "i32" },
+    { "name": "muRecordKeep", "symbol": "mu_record_keep", "params": ["i32"], "returns": "i32" },
     { "name": "muRecordCancel", "symbol": "mu_record_cancel", "params": ["i32"], "returns": "i32" },
     { "name": "muRecordCount", "symbol": "mu_record_count", "params": [], "returns": "i32" },
     { "name": "muWindowFocused", "symbol": "mu_window_focused", "params": ["i32"], "returns": "i32" },

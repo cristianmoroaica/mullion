@@ -5,7 +5,7 @@ import { init, nowMs, quit } from "../../runtime/native.js";
 import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, ERR_INIT, ERR_IO,
   recordCancel, recordCount, recordDeviceCount, recordDeviceNameByte,
-  recordDurationMs, recordLevelX1000, recordOpen, recordPoll, recordStop
+  recordDurationMs, recordKeep, recordLevelX1000, recordOpen, recordPoll, recordStop
 } from "../../runtime/native.js";
 import {
   FAILED, STOPPED, count, devices, start, tick
@@ -57,7 +57,10 @@ ok("the test source reports a quiet level", quiet > 40 && quiet < 100, String(qu
 ok("its later loud section is stronger", loud > 300 && loud > quiet * 4, String(loud));
 ok("duration follows captured samples", recordDurationMs(first) >= 300 && recordDurationMs(first) < 900,
    String(recordDurationMs(first)));
-ok("stop finalizes and releases", recordStop(first) === 0 && recordCount() === 0, String(recordCount()));
+ok("stop finalizes but retains ownership", recordStop(first) === 0 && recordCount() === 1,
+   String(recordCount()));
+ok("keep transfers the finalized file", recordKeep(first) === 0 && recordCount() === 0,
+   String(recordCount()));
 ok("a stopped handle is stale", recordStop(first) === ERR_HANDLE, "");
 ok("an existing path is never overwritten", recordOpen(at("native.wav"), -1) === ERR_IO, "");
 
@@ -74,7 +77,9 @@ publicRecorder.stop();
 ok("the public recorder delivers levels", levels > 0, String(levels));
 ok("the public recorder stops with its path",
    publicRecorder.state() === STOPPED && stoppedPath === at("public.wav"), stoppedPath);
-ok("public and native ownership are both empty", count() === 0, String(count()));
+ok("a stopped public take is still owned", count() === 1, String(count()));
+ok("keep transfers the public take", publicRecorder.keep() === at("public.wav") && count() === 0,
+   String(count()));
 
 let failedReason = "";
 const refused = start(at("public.wav"));
@@ -87,6 +92,13 @@ tick();
 cancelled.cancel();
 ok("cancel releases its native recorder", count() === 0, String(count()));
 
+const rejectedTake = start(at("discarded.wav"));
+const rejectedUntil = nowMs() + 80;
+while (nowMs() < rejectedUntil) tick();
+rejectedTake.stop();
+rejectedTake.discard();
+ok("discard releases a finalized take", count() === 0, String(count()));
+
 const many: number[] = [];
 for (let i = 0; i < 4; i++) many.push(recordOpen(at("many-" + String(i) + ".wav"), -1));
 ok("four recorders fit the fixed table", many[3]! > 0 && recordCount() === 4, String(recordCount()));
@@ -97,6 +109,7 @@ ok("cancelling all returns every slot", recordCount() === 0, String(recordCount(
 const abandoned = recordOpen(at("abandoned.wav"), -1);
 ok("a final recorder opens", abandoned > 0, String(abandoned));
 pollFor(abandoned, 80);
+ok("the final recorder becomes an unclaimed take", recordStop(abandoned) === 0, "");
 quit();
 
 console.log("");

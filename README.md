@@ -335,7 +335,8 @@ file. `devices()` refreshes the current input-device names; `start(path)`
 follows the system default and `start(path, index)` selects that snapshot.
 A `Recorder` reports `duration()` and normalized `level()`, delivers
 `onLevel`, `onStopped` and `onError` on the render thread, and finishes with
-`stop()` or removes the partial file with `cancel()`/`dispose()`.
+`stop()` and then either transfers the finished path with `keep()` or removes
+the take with `discard()`/`cancel()`/`dispose()`.
 
 The native stream is mono 48 kHz signed 16-bit PCM. The format is deliberately
 simple and interoperable; an application that needs a compressed transport
@@ -345,7 +346,8 @@ recording never follows a link or overwrites an existing file. Four recorders
 may be open; capture is drained on the render thread every 50 ms only while one
 is active, and each file is capped at 64 MiB. Device loss, permission/open,
 write and size failures become recorder error state rather than aborting the
-app. Process exit cancels unfinished files.
+app. A stopped take remains owned by its recorder, so process exit removes both
+unfinished and finalized-but-unclaimed files.
 
 `MULLION_RECORD_TEST=1` exposes one deterministic test microphone whose quiet
 and loud sections advance in real time without hardware. `tests/record.sh`

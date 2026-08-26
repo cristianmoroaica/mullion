@@ -1293,7 +1293,7 @@ int mu_media_count(void) {
 typedef struct {
   SDL_AudioStream *stream;
   FILE            *file;
-  int              gen, used;
+  int              gen, used, finalized;
   int              level;
   uint64_t         bytes;
   uint64_t         test_frames;
@@ -1441,7 +1441,7 @@ int mu_record_open(const uint8_t *path, size_t len, int device) {
   }
 
   MuRecord *r = &g_record[slot];
-  r->stream = stream; r->file = file; r->bytes = 0; r->level = 0;
+  r->stream = stream; r->file = file; r->bytes = 0; r->level = 0; r->finalized = 0;
   r->test_frames = 0; r->test_started = SDL_GetTicksNS();
   SDL_strlcpy(r->path, out, sizeof(r->path));
   r->gen = (r->gen + 1) & 0x7ffff; r->used = 1;
@@ -1455,6 +1455,7 @@ int mu_record_open(const uint8_t *path, size_t len, int device) {
 int mu_record_poll(int record) {
   MuRecord *r = record_of(record);
   if (!r) return MU_ERR_HANDLE;
+  if (r->finalized) return MU_ERR_ARG;
   if (g_record_test) return record_test_poll(r);
   unsigned char buf[8192];
   int available = SDL_GetAudioStreamAvailable(r->stream);
@@ -1482,6 +1483,12 @@ int mu_record_level_x1000(int record) {
   return r ? r->level : MU_ERR_HANDLE;
 }
 
+static void record_clear(MuRecord *r) {
+  r->stream = NULL; r->file = NULL; r->used = 0; r->finalized = 0;
+  r->bytes = 0; r->level = 0; r->test_frames = 0; r->test_started = 0;
+  r->path[0] = '\0';
+}
+
 static int record_release(MuRecord *r, int keep) {
   int rc = MU_OK;
   if (r->stream) {
@@ -1495,23 +1502,45 @@ static int record_release(MuRecord *r, int keep) {
     if (fclose(r->file) != 0) rc = MU_ERR_IO;
   }
   if (!keep || rc < 0) unlink(r->path);
-  r->stream = NULL; r->file = NULL; r->used = 0; r->bytes = 0; r->level = 0;
-  r->test_frames = 0; r->test_started = 0; r->path[0] = '\0';
+  record_clear(r);
   return rc;
 }
 
 int mu_record_stop(int record) {
   MuRecord *r = record_of(record);
   if (!r) return MU_ERR_HANDLE;
+  if (r->finalized) return MU_ERR_ARG;
   if (r->stream) SDL_PauseAudioStreamDevice(r->stream);
   int rc = mu_record_poll(record);
-  int closed = record_release(r, rc >= 0);
-  return rc < 0 ? rc : closed;
+  if (rc < 0) { record_release(r, 0); return rc; }
+  if (r->stream) SDL_DestroyAudioStream(r->stream);
+  r->stream = NULL;
+  int finalized = MU_OK;
+  if (record_header(r->file, (uint32_t)r->bytes) < 0) finalized = MU_ERR_IO;
+  if (fflush(r->file) != 0) finalized = MU_ERR_IO;
+  if (fsync(fileno(r->file)) != 0) finalized = MU_ERR_IO;
+  if (fclose(r->file) != 0) finalized = MU_ERR_IO;
+  if (finalized < 0) {
+    r->file = NULL; unlink(r->path); record_clear(r); return MU_ERR_IO;
+  }
+  r->file = NULL;
+  r->finalized = 1;
+  return MU_OK;
 }
 
 int mu_record_cancel(int record) {
   MuRecord *r = record_of(record);
   return r ? record_release(r, 0) : MU_ERR_HANDLE;
+}
+
+// Transfer a finalized file to the application. Until this call, the recorder
+// still owns the path and process exit will remove it.
+int mu_record_keep(int record) {
+  MuRecord *r = record_of(record);
+  if (!r) return MU_ERR_HANDLE;
+  if (!r->finalized) return MU_ERR_ARG;
+  record_clear(r);
+  return MU_OK;
 }
 
 int mu_record_count(void) {

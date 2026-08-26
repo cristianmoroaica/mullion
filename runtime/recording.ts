@@ -11,6 +11,7 @@ import {
   recordDeviceNameByte,
   recordDurationMs,
   recordLevelX1000,
+  recordKeep,
   recordOpen,
   recordPoll,
   recordStop
@@ -69,7 +70,9 @@ export class Recorder {
   /** Current peak normalized to 0..1. */
   level(): number { return this.handle > 0 ? recordLevelX1000(this.handle) / 1000 : this.lastLevel; }
 
-  /** Finalize the WAV. A stopped recorder keeps its path but owns no device. */
+  /** Finalize the WAV. The recorder still owns the path until `keep()` or
+   *  `discard()`, so an abandoned take cannot become a forgotten plaintext
+   *  file. */
   stop(): void {
     if (this.status !== RECORDING || this.handle < 0) return;
     const drained = recordPoll(this.handle);
@@ -86,9 +89,9 @@ export class Recorder {
     this.lastDurationMs = recordDurationMs(this.handle);
     this.lastLevel = recordLevelX1000(this.handle) / 1000;
     const rc = recordStop(this.handle);
-    this.handle = -1;
     remove(this);
     if (rc < 0) {
+      this.handle = -1;
       this.status = FAILED;
       this.failure = errorName(rc);
       const failed = this.onError;
@@ -100,16 +103,26 @@ export class Recorder {
     }
   }
 
-  /** Release the microphone and remove the partial recording. */
-  cancel(): void {
-    if (this.status !== RECORDING || this.handle < 0) return;
+  /** Transfer a stopped WAV to the application and release the native slot. */
+  keep(): string {
+    if (this.status !== STOPPED || this.handle < 0) return "";
+    const rc = recordKeep(this.handle);
+    if (rc < 0) return "";
+    this.handle = -1;
+    return this.path;
+  }
+
+  /** Release the microphone or stopped take and remove its file. */
+  discard(): void {
+    if ((this.status !== RECORDING && this.status !== STOPPED) || this.handle < 0) return;
     recordCancel(this.handle);
     this.handle = -1;
     this.status = CANCELLED;
     remove(this);
   }
 
-  dispose(): void { this.cancel(); }
+  cancel(): void { this.discard(); }
+  dispose(): void { this.discard(); }
 }
 
 const recorders: Recorder[] = [];
@@ -128,7 +141,7 @@ export function start(path: string, device: number = -1): Recorder {
   return recorder;
 }
 
-/** Active native recorder count, useful for ownership assertions. */
+/** Native recorder slots still owning a device, partial file or stopped take. */
 export function count(): number { return recordCount(); }
 export function busy(): boolean { return recorders.length > 0; }
 

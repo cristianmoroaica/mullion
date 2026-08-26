@@ -86,6 +86,7 @@ declare function muRecordPoll(record: number): number;
 declare function muRecordDurationMs(record: number): number;
 declare function muRecordLevelX1000(record: number): number;
 declare function muRecordStop(record: number): number;
+declare function muRecordKeep(record: number): number;
 declare function muRecordCancel(record: number): number;
 declare function muRecordCount(): number;
 
@@ -344,6 +345,8 @@ export function recordLevelX1000(record: number): number {
 }
 /** Finalize the WAV and release the device. */
 export function recordStop(record: number): number { return muRecordStop(record); }
+/** Transfer a finalized WAV out of recorder ownership. */
+export function recordKeep(record: number): number { return muRecordKeep(record); }
 /** Release the device and remove the partial file. */
 export function recordCancel(record: number): number { return muRecordCancel(record); }
 export function recordCount(): number { return muRecordCount(); }
