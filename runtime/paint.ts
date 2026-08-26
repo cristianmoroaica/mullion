@@ -11,6 +11,7 @@ import {
   TAG_BUTTON,
   TAG_IMAGE,
   TAG_INPUT,
+  TAG_POPOVER,
   TAG_SCROLL,
   TAG_TEXT,
   TAG_VIDEO,
@@ -198,7 +199,12 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
     for (let i = 0; i < idx.length; i++) sorted.push(kids[idx[i]!]!);
     order = sorted;
   }
-  for (let i = 0; i < order.length; i++) paintNode(t, win, order[i]!, childOffset, childClip, a);
+  for (let i = 0; i < order.length; i++) {
+    // Popovers are painted by paint() after the whole tree, above everything
+    // and clear of any clip on the way down to them.
+    if (t.node(order[i]!).tag === TAG_POPOVER) continue;
+    paintNode(t, win, order[i]!, childOffset, childClip, a);
+  }
 
   if (clipping) restoreClip(win, clip);
 }
@@ -215,6 +221,12 @@ function restoreClip(win: number, clip: ClipRect): void {
 export function paint(t: Tree, win: number, w: number, h: number, bg: Color, swap: boolean): void {
   clear(win, bg.r, bg.g, bg.b);
   if (t.root >= 0) paintNode(t, win, t.root, 0, new ClipRect(0, 0, w, h), 1);
+  clipClear(win);
+  for (let i = 0; i < t.nodes.length; i++) {
+    const n = t.nodes[i]!;
+    if (n.tag !== TAG_POPOVER || n.dismissed) continue;
+    paintNode(t, win, i, 0, new ClipRect(0, 0, w, h), 1);
+  }
   clipClear(win);
   if (swap) present(win);
 }

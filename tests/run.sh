@@ -44,6 +44,10 @@ echo "heap"
 ./tests/heap.sh || status=1
 
 echo
+echo "popover"
+bash tests/popover.sh || status=1
+
+echo
 echo "media"
 ./tests/media.sh || status=1
 

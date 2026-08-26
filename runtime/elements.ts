@@ -10,7 +10,7 @@ import {
   DIR_ROW, JUSTIFY_BETWEEN, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_START,
   FIT_CONTAIN, FIT_COVER, FIT_FILL,
   POS_ABSOLUTE, POS_STATIC,
-  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_VIDEO, TAG_SCROLL, TAG_TEXT, Tree
+  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT, Tree
 } from "./dom.js";
 import { errorName, imageTry, imageHeight, imageWidth } from "./native.js";
 import { Player } from "./media.js";
@@ -57,6 +57,26 @@ export function pressable(style: Style, key: string, children: number[],
 export function scroll(style: Style, key: string, children: number[]): number {
   style.clip = true;
   return attach(current.create(TAG_SCROLL, style), key, children);
+}
+
+/** A menu or picker floated above everything else, next to the node whose key
+ *  is `anchor`. It is out of flow -- the row that holds it keeps its height --
+ *  and layout places it against the window rather than its parent, so a scroll
+ *  view around it neither clips nor moves it. Whether it is open is the app's
+ *  state: render it while open, and close it in `onDismiss`, which the runtime
+ *  calls for a press outside it, Escape, or the anchor going away. */
+export function popover(style: Style, key: string, anchor: string, place: string, edge: string,
+                        children: number[], onDismiss: () => void): number {
+  const t = current;
+  style.position = POS_ABSOLUTE;
+  const id = t.create(TAG_POPOVER, style);
+  const n = t.node(id);
+  n.anchorKey = anchor;
+  n.place = place === "above" ? 1 : 0;
+  n.edge = edge === "end" ? 1 : 0;
+  attach(id, key, children);
+  t.onDismiss(id, onDismiss);
+  return id;
 }
 
 export function text(style: Style, key: string, value: string): number {

@@ -76,7 +76,7 @@ interface BaseProps {
 }
 
 interface BoxProps extends BaseProps {
-  children?: MullionElement | MullionElement[];
+  children?: MullionElement | MullionElement[] | (MullionElement | MullionElement[])[];
   /** Makes the box a click target. A row that holds a title, a timestamp and a
    *  status dot is one thing to press, which `<button>` cannot express: its
    *  child is a single string. Give it a `key` so press state survives a
@@ -103,7 +103,7 @@ interface FieldProps extends BaseProps {
 /** Scroll offset is carried across renders by key. */
 interface ScrollProps extends BaseProps {
   key: string;
-  children?: MullionElement | MullionElement[];
+  children?: MullionElement | MullionElement[] | (MullionElement | MullionElement[])[];
 }
 
 interface TextProps extends BaseProps {
@@ -143,6 +143,26 @@ interface VideoProps extends BaseProps {
   player: { handle: number };
 }
 
+/** A menu or picker floated above everything else, next to the element whose
+ *  `key` is `anchor`. It takes no room in its parent and no scroll view clips
+ *  it. Whether it is open is the app's state: render it while open, and close
+ *  it in `onDismiss`, which the runtime calls for a press outside it, for
+ *  Escape, and when the anchor goes away. Its first focusable child takes the
+ *  keyboard when it opens; Tab and the arrow keys move between its children,
+ *  Return picks the focused one, and focus returns to the anchor on close. */
+interface PopoverProps extends BaseProps {
+  key: string;
+  /** The `key` of the element to float next to. */
+  anchor: string;
+  /** The side of the anchor to prefer. The other is used when only it has
+   *  room; with room on neither the popover is clamped to the window. */
+  place?: "below" | "above";
+  /** The edge of the anchor to line up with, shifted to stay in the window. */
+  edge?: "start" | "end";
+  onDismiss: () => void;
+  children?: MullionElement | MullionElement[] | (MullionElement | MullionElement[])[];
+}
+
 declare namespace JSX {
   type Element = MullionElement;
   interface ElementChildrenAttribute { children: {} }
@@ -157,5 +177,6 @@ declare namespace JSX {
     spacer: SpacerProps;
     image: ImageProps;
     video: VideoProps;
+    popover: PopoverProps;
   }
 }

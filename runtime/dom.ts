@@ -14,6 +14,7 @@ export const TAG_SCROLL = 4;
 export const TAG_SPACER = 5;
 export const TAG_IMAGE = 6;
 export const TAG_VIDEO = 7;
+export const TAG_POPOVER = 9;
 
 export const DIR_COLUMN = 0;
 export const DIR_ROW = 1;
@@ -177,6 +178,17 @@ export class Node {
   imgW: number = 0;
   imgH: number = 0;
 
+  /** For TAG_POPOVER: the key of the node it floats next to, the side and
+   *  edge it prefers, and the handler that closes it. `detached` is set by
+   *  layout when the anchor is gone or scrolled out of sight; `dismissed`
+   *  once the handler has run, so a stale tree cannot fire it twice. */
+  anchorKey: string = "";
+  place: number = 0;        // 0 below, 1 above
+  edge: number = 0;         // 0 start, 1 end
+  onDismiss: number = -1;   // index into Tree.dismissHandlers
+  detached: boolean = false;
+  dismissed: boolean = false;
+
   constructor(tag: number, style: Style) {
     this.tag = tag;
     this.style = style;
@@ -187,6 +199,7 @@ export class Tree {
   nodes: Node[] = [];
   clickHandlers: (() => void)[] = [];
   inputHandlers: ((value: string) => void)[] = [];
+  dismissHandlers: (() => void)[] = [];
   root: number = -1;
 
   create(tag: number, style: Style): number {
@@ -218,12 +231,18 @@ export class Tree {
     this.node(id).focusable = true;
   }
 
+  onDismiss(id: number, fn: () => void): void {
+    this.dismissHandlers.push(fn);
+    this.node(id).onDismiss = this.dismissHandlers.length - 1;
+  }
+
   /** Drops every node and handler. The arena is rebuilt from scratch each render
    *  pass, which keeps the whole structure acyclic and makes teardown a no-op. */
   reset(): void {
     this.nodes = [];
     this.clickHandlers = [];
     this.inputHandlers = [];
+    this.dismissHandlers = [];
     this.root = -1;
   }
 }

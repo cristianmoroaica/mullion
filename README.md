@@ -354,6 +354,50 @@ and loud sections advance in real time without hardware. `tests/record.sh`
 checks input enumeration, levels, duration, handle bounds, private WAV headers,
 decoder acceptance, overwrite refusal, cancellation and exit cleanup.
 
+## Menus and popovers
+
+A `<popover>` floats above everything else, next to the element whose `key` it
+names as `anchor`. It takes no room in the row that declares it and no scroll
+view clips it, so a message row can open its actions without reflowing the
+timeline:
+
+```tsx
+<row key={"msg-" + id} style={{ height: 40, align: "center" }}>
+  <text style={{ grow: 1 }}>{body}</text>
+  <button key={"more-" + id} onClick={() => { state.menu = "more-" + id; }}>…</button>
+  {state.menu === "more-" + id
+    ? [<popover key="menu" anchor={state.menu} place="below" edge="end"
+                onDismiss={() => { state.menu = ""; }}
+                style={{ width: 120, background: "#ffffff", borderWidth: 1 }}>
+         <button key="reply" onClick={() => reply(id)}>Reply</button>
+         <button key="edit" onClick={() => edit(id)}>Edit</button>
+       </popover>]
+    : []}
+</row>
+```
+
+Whether it is open is the app's state, exactly like everything else: render it
+while open, and close it in `onDismiss`. The runtime calls that handler once
+for a press outside the popover, for Escape, and when the anchor is removed or
+scrolls out of sight; the press that closes it goes no further, so nothing
+underneath is clicked by accident, and a menu is repositioned rather than
+closed by a resize or a scroll that keeps the anchor in view.
+
+`place` is the side to prefer, `below` or `above`; the other side is used when
+only it has room, and with room on neither the popover is clamped to the
+window. `edge` lines up the popover's `start` or `end` with the anchor's, then
+shifts it to stay inside the window. Pointer events go to the topmost open
+popover first, and a press inside one never reaches the row it was declared in.
+
+Keyboard: when a popover opens, its first focusable child takes the keyboard.
+Tab and Shift-Tab, Down and Up move through its children and wrap at the ends;
+Return picks the focused one; Escape closes the popover. When it closes, by
+whatever route, focus returns to the anchor.
+
+`tests/popover.sh` drives all of this, including a menu opened near each edge
+of the window, and `apps/messages` is a small timeline with a per-message
+overflow menu.
+
 ## Toolchain requirement
 
 Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
@@ -415,8 +459,9 @@ with optional font fallback, colour emoji scaled to the line, PNG, JPEG, GIF and
 top-level windows from one process, OS-window focus state and callbacks, timers
 and clock-driven animation, HTTP,
 HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
-the desktop file chooser and file drops, audio and video playback.
+the desktop file chooser and file drops, audio and video playback, anchored
+popovers for menus and pickers.
 Native microphone recording, input enumeration and selection are also present.
 
-Not yet: IME preedit, right-to-left text, accessibility, menus,
+Not yet: IME preedit, right-to-left text, accessibility,
 packaging beyond the bare binary. Linux and Wayland only.

@@ -4,7 +4,7 @@
 // rebuilt from scratch on every render — an index would point at a different
 // node one frame later.
 
-import { Node, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
+import { Node, TAG_INPUT, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
 import { CURSOR_DEFAULT, CURSOR_POINTER, clipboardGet, clipboardSet, setCursor } from "./native.js";
 import { width } from "./fonts.js";
 
@@ -45,10 +45,36 @@ export function hitTest(t: Tree, id: number, px: number, py: number, offsetY: nu
   const kids = node.children;
   // Later siblings paint on top, so search back to front.
   for (let i = kids.length - 1; i >= 0; i--) {
+    // A popover is not where its parent put it; hitTop tests it on its own.
+    if (t.node(kids[i]!).tag === TAG_POPOVER) continue;
     const hit = hitTest(t, kids[i]!, px, py, childOffset);
     if (hit >= 0) return hit;
   }
   return id;
+}
+
+/** Hit test the whole window: open popovers first, the most recent on top,
+ *  then the tree beneath them. Nothing under a popover can be reached through
+ *  it, which is what makes an open menu safe to click around. */
+export function hitTop(t: Tree, px: number, py: number): number {
+  if (t.root < 0) return -1;
+  for (let i = t.nodes.length - 1; i >= 0; i--) {
+    const n = t.nodes[i]!;
+    if (n.tag !== TAG_POPOVER || n.dismissed) continue;
+    const hit = hitTest(t, i, px, py, 0);
+    if (hit >= 0) return hit;
+  }
+  return hitTest(t, t.root, px, py, 0);
+}
+
+/** The popover `id` sits in, or -1. */
+export function popoverAncestor(t: Tree, id: number): number {
+  let cur = id;
+  while (cur >= 0) {
+    if (t.node(cur).tag === TAG_POPOVER) return cur;
+    cur = t.node(cur).parent;
+  }
+  return -1;
 }
 
 /** Walks up from `id` to the nearest ancestor that handles clicks. */
@@ -56,6 +82,9 @@ function clickableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
     if (t.node(cur).onClick >= 0) return cur;
+    // A popover is a boundary: a press inside it never reaches the row it
+    // was declared in.
+    if (t.node(cur).tag === TAG_POPOVER) return -1;
     cur = t.node(cur).parent;
   }
   return -1;
@@ -68,6 +97,7 @@ function focusableAncestor(t: Tree, id: number): number {
   while (cur >= 0) {
     const node = t.node(cur);
     if (node.onClick >= 0 || node.onInput >= 0) return cur;
+    if (node.tag === TAG_POPOVER) return -1;
     cur = node.parent;
   }
   return -1;
@@ -77,6 +107,7 @@ function scrollableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
     if (t.node(cur).tag === TAG_SCROLL) return cur;
+    if (t.node(cur).tag === TAG_POPOVER) return -1;
     cur = t.node(cur).parent;
   }
   return -1;
@@ -102,6 +133,21 @@ export function carryScroll(from: Tree, to: Tree): void {
 export class Dispatch {
   redraw: boolean = false;
   quit: boolean = false;
+}
+
+/** Close every open popover through its handler. Each fires once: the tree is
+ *  marked so that a second press or key before the next frame does nothing. */
+export function dismissPopovers(t: Tree, out: Dispatch): boolean {
+  let any = false;
+  for (let i = 0; i < t.nodes.length; i++) {
+    const n = t.nodes[i]!;
+    if (n.tag !== TAG_POPOVER || n.dismissed) continue;
+    n.dismissed = true;
+    any = true;
+    if (n.onDismiss >= 0) t.dismissHandlers[n.onDismiss]!();
+  }
+  if (any) out.redraw = true;
+  return any;
 }
 
 /** Nearest character boundary to `x` within a text-bearing node.
@@ -133,7 +179,15 @@ function selectable(t: Tree, id: number): boolean {
 
 export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
   if (t.root < 0) return;
-  const hit = hitTest(t, t.root, x, y, 0);
+  const hit = hitTop(t, x, y);
+  // A press outside every open popover closes them and goes no further: the
+  // control underneath does not also get the click, and the trigger itself
+  // does not reopen what it just closed.
+  if (popoverAncestor(t, hit) < 0 && dismissPopovers(t, out)) {
+    io.pressedKey = "";
+    io.selecting = false;
+    return;
+  }
   const focusTarget = hit >= 0 ? focusableAncestor(t, hit) : -1;
   if (focusTarget < 0) {
     if (io.focusKey.length > 0) { io.focusKey = ""; out.redraw = true; }
@@ -162,7 +216,7 @@ export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
 
 export function mouseUp(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
   if (t.root < 0 || io.pressedKey.length === 0) { io.pressedKey = ""; return; }
-  const hit = hitTest(t, t.root, x, y, 0);
+  const hit = hitTop(t, x, y);
   const target = hit >= 0 ? clickableAncestor(t, hit) : -1;
   // A click only fires if press and release land on the same control, which is
   // what every desktop toolkit does and what users expect when they drag off.
@@ -187,7 +241,7 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
       return;
     }
   }
-  const hit = hitTest(t, t.root, x, y, 0);
+  const hit = hitTop(t, x, y);
   const target = hit >= 0 ? clickableAncestor(t, hit) : -1;
   const key = target >= 0 ? t.node(target).key : "";
   if (key !== io.hoverKey) {
@@ -199,7 +253,7 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
 
 export function wheel(t: Tree, io: Input, out: Dispatch, dyX100: number): void {
   if (t.root < 0) return;
-  const hit = hitTest(t, t.root, io.mouseX, io.mouseY, 0);
+  const hit = hitTop(t, io.mouseX, io.mouseY);
   const target = hit >= 0 ? scrollableAncestor(t, hit) : -1;
   if (target < 0) return;
   const node = t.node(target);
@@ -222,6 +276,8 @@ export const KEY_HOME = 0x4000004a;
 export const KEY_END = 0x4000004d;
 export const KEY_RIGHT = 0x4000004f;
 export const KEY_LEFT = 0x40000050;
+export const KEY_DOWN = 0x40000051;
+export const KEY_UP = 0x40000052;
 export const KEY_A = 0x61;
 export const KEY_C = 0x63;
 export const KEY_V = 0x76;
@@ -243,6 +299,59 @@ export function focusNext(t: Tree, io: Input, backwards: boolean): void {
   if (backwards) idx = idx <= 0 ? order.length - 1 : idx - 1;
   else idx = idx < 0 || idx >= order.length - 1 ? 0 : idx + 1;
   io.focusKey = order[idx]!;
+}
+
+/** Focusable keyed nodes inside popover `pop`, in document order. */
+function popoverItems(t: Tree, pop: number): string[] {
+  const order: string[] = [];
+  for (let i = 0; i < t.nodes.length; i++) {
+    const node = t.nodes[i]!;
+    if (!node.focusable || node.key.length === 0) continue;
+    if (popoverAncestor(t, i) === pop) order.push(node.key);
+  }
+  return order;
+}
+
+/** Tab and the arrow keys stay inside an open menu and wrap around its ends. */
+function focusWithin(t: Tree, io: Input, pop: number, backwards: boolean): void {
+  const order = popoverItems(t, pop);
+  if (order.length === 0) return;
+  let idx = -1;
+  for (let i = 0; i < order.length; i++) if (order[i] === io.focusKey) idx = i;
+  if (backwards) idx = idx <= 0 ? order.length - 1 : idx - 1;
+  else idx = idx < 0 || idx >= order.length - 1 ? 0 : idx + 1;
+  io.focusKey = order[idx]!;
+}
+
+/** Runs once per frame, after layout. A popover that has just opened takes the
+ *  keyboard for its first item; one that has just gone gives it back to its
+ *  anchor, unless focus already moved somewhere that still exists; one whose
+ *  anchor is gone or out of sight is closed through its handler. Returns
+ *  whether the frame just laid out is already stale -- a handler ran, or
+ *  focus moved after the app had rendered -- and needs painting again. */
+export function settlePopovers(from: Tree, to: Tree, io: Input): boolean {
+  const was = io.focusKey;
+  let fired = false;
+  for (let i = 0; i < to.nodes.length; i++) {
+    const n = to.nodes[i]!;
+    if (n.tag !== TAG_POPOVER || n.dismissed) continue;
+    if (n.detached) {
+      n.dismissed = true;
+      if (n.onDismiss >= 0) { to.dismissHandlers[n.onDismiss]!(); fired = true; }
+      continue;
+    }
+    if (n.key.length > 0 && findByKey(from, n.key) >= 0) continue;
+    const items = popoverItems(to, i);
+    if (items.length > 0) io.focusKey = items[0]!;
+  }
+  for (let i = 0; i < from.nodes.length; i++) {
+    const n = from.nodes[i]!;
+    if (n.tag !== TAG_POPOVER || n.key.length === 0) continue;
+    if (findByKey(to, n.key) >= 0) continue;
+    if (findByKey(to, io.focusKey) >= 0) continue;
+    io.focusKey = findByKey(to, n.anchorKey) >= 0 ? n.anchorKey : "";
+  }
+  return fired || io.focusKey !== was;
 }
 
 /** Clamp the caret and anchor into a value that may have changed under them --
@@ -276,6 +385,16 @@ function moveCaret(io: Input, to: number, extend: boolean): void {
 }
 
 export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: number): void {
+  // Escape closes an open menu before it means anything else; inside one,
+  // Tab and the arrows walk its items and Return picks the focused one, which
+  // the ordinary path below already does.
+  if (key === KEY_ESCAPE && dismissPopovers(t, out)) return;
+  const within = popoverAncestor(t, findByKey(t, io.focusKey));
+  if (within >= 0 && (key === KEY_TAB || key === KEY_UP || key === KEY_DOWN)) {
+    focusWithin(t, io, within, key === KEY_UP || (key === KEY_TAB && (mods & MOD_SHIFT) !== 0));
+    out.redraw = true;
+    return;
+  }
   if (key === KEY_TAB) {
     focusNext(t, io, (mods & MOD_SHIFT) !== 0);   // shift held
     out.redraw = true;

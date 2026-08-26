@@ -11,6 +11,7 @@ import {
   input,
   carryScroll,
   keyDown,
+  settlePopovers,
   mouseDown,
   mouseMove,
   mouseUp,
@@ -221,10 +222,9 @@ export function run(cfg: Config, render: (t: Tree) => number): void {
   runLoop();
 }
 
-/** Draw one window if it has asked to be redrawn. Returns whether it painted. */
-function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boolean): boolean {
-  if (!w.open || !w.needsRedraw) return false;
-  const started = ticks();
+/** Render and lay out one window's tree, replacing the one it had. Returns the
+ *  tree replaced, which layout and the popover pass compare against. */
+function buildTree(w: Win): Tree {
   const next = new Tree();
   // Elements are built against an implicit tree so generated TSX never has
   // to thread it through every component signature.
@@ -236,6 +236,23 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   const previous = w.tree;
   w.tree = next;
   layout(w.tree, w.width, w.height, previous);
+  return previous;
+}
+
+/** Draw one window if it has asked to be redrawn. Returns whether it painted. */
+function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boolean): boolean {
+  if (!w.open || !w.needsRedraw) return false;
+  const started = ticks();
+  let previous = buildTree(w);
+  // A popover whose anchor went away tells its handler now, and one that has
+  // just opened takes the keyboard. Either way the tree just built is behind
+  // what the app now says, so it is built once more before anything is
+  // painted: a capture of this frame shows the menu closed, or its first item
+  // focused, not the state in between.
+  if (settlePopovers(previous, w.tree, input)) {
+    previous = buildTree(w);
+    settlePopovers(previous, w.tree, input);
+  }
   if (process.env["MULLION_DUMP"] !== undefined) dumpOverflow(w.tree, w.width);
   paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
   if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
@@ -351,6 +368,16 @@ export function runLoop(): void {
         mouseUp(t, io, out, parseInt(p[2]!, 10), parseInt(p[3]!, 10));
       } else if (verb === "wheel") {
         wheel(t, io, out, parseInt(arg, 10));
+      } else if (verb === "move") {
+        const comma = arg.indexOf(",");
+        mouseMove(t, io, out, parseInt(arg.substring(0, comma), 10),
+                  parseInt(arg.substring(comma + 1), 10));
+      } else if (verb === "resize") {
+        // The logical size only, which is all a compositor's resize changes.
+        const comma = arg.indexOf(",");
+        active.width = parseInt(arg.substring(0, comma), 10);
+        active.height = parseInt(arg.substring(comma + 1), 10);
+        active.needsRedraw = true;
       } else if (verb === "wait") {
         // Let armed timers come due, so animation can be tested deterministically.
         // Requests have to be pumped here too: a scripted wait is exactly how a

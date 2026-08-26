@@ -17,6 +17,7 @@ import {
   JUSTIFY_END,
   TAG_BUTTON,
   TAG_INPUT,
+  TAG_POPOVER,
   TAG_SCROLL,
   TAG_TEXT,
   Node,
@@ -514,10 +515,98 @@ function placeAbsolute(t: Tree, n: Node, innerX: number, innerY: number,
   }
 }
 
+/** Place every popover against the window, after the rest of the tree is
+ *  settled: next to the on-screen box of the node whose key it names, whatever
+ *  scroll views lie between that node and the root. The preferred side is used
+ *  when it has room, the other side when only that one has, otherwise the
+ *  roomier side clamped to the window; the preferred edge is lined up and
+ *  then shifted to keep the whole box inside. A popover whose anchor is
+ *  missing, or scrolled out of sight, is marked detached for the event layer
+ *  to dismiss -- layout runs no app code. */
+function placePopovers(t: Tree, w: number, h: number): void {
+  for (let id = 0; id < t.nodes.length; id++) {
+    const n = t.nodes[id]!;
+    if (n.tag !== TAG_POPOVER) continue;
+    const s = n.style;
+    let anchor = -1;
+    if (n.anchorKey.length > 0) {
+      for (let i = 0; i < t.nodes.length; i++) {
+        if (t.nodes[i]!.key === n.anchorKey) { anchor = i; break; }
+      }
+    }
+    if (anchor < 0) { n.detached = true; continue; }
+    const a = t.nodes[anchor]!;
+
+    // The anchor's box on screen: its layout position less every scroll
+    // offset above it. Each scroll (or clipping) view on the way clips what
+    // remains visible of it.
+    let total = 0;
+    let cur = a.parent;
+    while (cur >= 0) {
+      const p = t.nodes[cur]!;
+      if (p.tag === TAG_SCROLL) total += p.scrollY;
+      cur = p.parent;
+    }
+    const ax = a.x;
+    const ay = a.y - total;
+    let visL = ax > 0 ? ax : 0;
+    let visT = ay > 0 ? ay : 0;
+    let visR = ax + a.w < w ? ax + a.w : w;
+    let visB = ay + a.h < h ? ay + a.h : h;
+    let below = 0;
+    cur = a.parent;
+    while (cur >= 0) {
+      const p = t.nodes[cur]!;
+      const ps = p.style;
+      if (p.tag === TAG_SCROLL) below += p.scrollY;
+      if (p.tag === TAG_SCROLL || ps.clip) {
+        const py = p.y - (total - below);
+        const l = p.x + ps.padLeft;
+        const tp = py + ps.padTop;
+        const r = p.x + p.w - ps.padRight;
+        const b = py + p.h - ps.padBottom;
+        if (l > visL) visL = l;
+        if (tp > visT) visT = tp;
+        if (r < visR) visR = r;
+        if (b < visB) visB = b;
+      }
+      cur = p.parent;
+    }
+    if (visR <= visL || visB <= visT) { n.detached = true; continue; }
+
+    let pw = s.width !== AUTO ? s.width : n.contentW + s.padLeft + s.padRight;
+    if (pw < s.minWidth) pw = s.minWidth;
+    if (pw > w) pw = w;
+    // Re-measure at the width it actually gets, so text inside wraps to the
+    // popover and not to whatever its parent had available.
+    measure(t, id, pw, h);
+    let ph = s.height !== AUTO ? s.height : n.contentH + s.padTop + s.padBottom;
+    if (ph < s.minHeight) ph = s.minHeight;
+    if (ph > h) ph = h;
+
+    let x = n.edge === 1 ? ax + a.w - pw : ax;
+    if (x + pw > w) x = w - pw;
+    if (x < 0) x = 0;
+
+    const roomAbove = ay;
+    const roomBelow = h - (ay + a.h);
+    const fitsAbove = ph <= roomAbove;
+    const fitsBelow = ph <= roomBelow;
+    let above: boolean;
+    if (n.place === 1) above = fitsAbove || (!fitsBelow && roomAbove >= roomBelow);
+    else above = !fitsBelow && (fitsAbove || roomAbove > roomBelow);
+    let y = above ? ay - ph : ay + a.h;
+    if (y + ph > h) y = h - ph;
+    if (y < 0) y = 0;
+    arrange(t, id, x, y, pw, ph);
+  }
+}
+
 export function layout(t: Tree, w: number, h: number, previous: Tree | null = null): void {
   if (t.root < 0) return;
   prev = previous;
   measure(t, t.root, w, h);
   arrange(t, t.root, 0, 0, w, h);
+  placePopovers(t, w, h);
   prev = null;
 }
