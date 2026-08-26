@@ -46,6 +46,8 @@
 #define MU_MAX_MEDIA  8
 #define MU_MAX_RECORD 4
 #define MU_MAX_TEST_NOTIFICATION 16
+#define MU_MAX_TRAY   4
+#define MU_MAX_TRAY_ENTRY 64
 // Decoded RGBA is w*h*4 bytes on the heap and again on the GPU, and the header
 // is trusted for the size before a byte is decoded. A side beyond what a
 // texture can hold, or a sheet past 32 megapixels (128 MiB of RGBA), is refused
@@ -85,7 +87,7 @@ enum {
   // complete. A chooser request answers with one EV_PICK_FILE per chosen path
   // and then EV_PICK_DONE, whose count is zero when the user cancelled.
   EV_DROP_BEGIN = 14, EV_DROP_FILE = 15, EV_DROP_COMPLETE = 16,
-  EV_PICK_FILE = 17, EV_PICK_DONE = 18
+  EV_PICK_FILE = 17, EV_PICK_DONE = 18, EV_TRAY = 19
 };
 
 typedef struct {
@@ -95,6 +97,31 @@ typedef struct {
   int           gen;
   int           used;
 } MuWin;
+
+// Trays and their entries have native ownership but the same stale-handle
+// protection as every other Mullion object. The fixed tables are intentional:
+// a desktop app has a handful of persistent menu entries, not an unbounded
+// stream, and the runtime must remain predictable even when an app misbehaves.
+typedef struct {
+  SDL_Tray     *tray;
+  SDL_TrayMenu *menu;
+  int           gen;
+  int           used;
+  int           next_order;
+} MuTray;
+
+#define MU_TRAY_LABEL_MAX 255
+typedef struct {
+  SDL_TrayEntry *entry;
+  int            tray;
+  int            gen;
+  int            used;
+  int            kind;       // 0 button, 1 checkbox, 2 separator
+  int            enabled;
+  int            checked;
+  int            order;
+  char           label[MU_TRAY_LABEL_MAX + 1];
+} MuTrayEntry;
 
 // Fallback faces are owned by their primary font after they are attached. They
 // remain live for SDL_ttf's fallback chain, but no longer consume app-visible
@@ -156,10 +183,14 @@ static int     g_cache_hits, g_cache_misses, g_cache_evictions;
 static size_t  g_text_bytes;
 static int     g_record_test;
 static int     g_notification_test;
+static int     g_tray_test;
+static MuTray  g_tray[MU_MAX_TRAY];
+static MuTrayEntry g_tray_entry[MU_MAX_TRAY_ENTRY];
 
 static void text_cache_release(MuText *e);
 static Uint32 g_dialog_event;
 static Uint32 g_media_event;    // an mpv thread wants the main thread's attention
+static Uint32 g_tray_event;
 static int    g_dialog_test;
 static void image_drop_win(int win);
 
@@ -194,11 +225,13 @@ int mu_init(void) {
   g_ready = 1;
   g_dialog_event = SDL_RegisterEvents(1);
   g_media_event  = SDL_RegisterEvents(1);
+  g_tray_event   = SDL_RegisterEvents(1);
   // The portal is spoken to from worker threads, one private connection each.
   dbus_threads_init_default();
   g_dialog_test  = getenv("MULLION_DIALOG_TEST") != NULL;
   g_record_test  = getenv("MULLION_RECORD_TEST") != NULL;
   g_notification_test = getenv("MULLION_NOTIFICATION_TEST") != NULL;
+  g_tray_test = getenv("MULLION_TRAY_TEST") != NULL;
   return MU_OK;
 }
 
@@ -269,6 +302,24 @@ int mu_window_raise(int win) {
   MuWin *s = win_of(win);
   if (!s) return MU_ERR_HANDLE;
   return SDL_RaiseWindow(s->w) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_window_hide(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  return SDL_HideWindow(s->w) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_window_show(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  return SDL_ShowWindow(s->w) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_window_visible(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  return (SDL_GetWindowFlags(s->w) & SDL_WINDOW_HIDDEN) ? 0 : 1;
 }
 
 // ---------------------------------------------------------------- fonts
@@ -951,6 +1002,258 @@ int mu_image_count(void) {
   int n = 0;
   for (int i = 0; i < MU_MAX_IMAGE; i++) if (g_image[i].used) n++;
   return n;
+}
+
+// --------------------------------------------------------------------- tray
+
+static MuTray *tray_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_TRAY) return NULL;
+  MuTray *t = &g_tray[i];
+  if (!t->used || t->gen != mu_gen(h)) return NULL;
+  return t;
+}
+
+static MuTrayEntry *tray_entry_of(int h) {
+  int i = mu_index(h);
+  if (i < 0 || i >= MU_MAX_TRAY_ENTRY) return NULL;
+  MuTrayEntry *e = &g_tray_entry[i];
+  if (!e->used || e->gen != mu_gen(h)) return NULL;
+  return e;
+}
+
+static int tray_copy(char *dst, size_t cap, const uint8_t *src, size_t len) {
+  if (len >= cap || (len && !src)) return 0;
+  if (len) memcpy(dst, src, len);
+  dst[len] = '\0';
+  return 1;
+}
+
+static void tray_post(int entry) {
+  SDL_Event event;
+  SDL_zero(event);
+  event.type = g_tray_event;
+  event.user.code = entry;
+  SDL_PushEvent(&event);
+}
+
+static void SDLCALL tray_callback(void *userdata, SDL_TrayEntry *native_entry) {
+  int h = (int)(intptr_t)userdata;
+  MuTrayEntry *e = tray_entry_of(h);
+  if (!e || e->entry != native_entry || !e->enabled || e->kind == 2) return;
+  if (e->kind == 1) e->checked = SDL_GetTrayEntryChecked(native_entry) ? 1 : 0;
+  tray_post(h);
+}
+
+// Takes ownership of no caller memory. SDL copies the surface synchronously;
+// the decoded pixels and temporary surface are gone before this call returns.
+int mu_tray_create(const uint8_t *icon_path, size_t icon_len,
+                   const uint8_t *tooltip, size_t tooltip_len) {
+  if (!g_ready) return MU_ERR_INIT;
+  char tip[256];
+  if (!tray_copy(tip, sizeof(tip), tooltip, tooltip_len)) return MU_ERR_ARG;
+
+  int slot = -1;
+  for (int i = 0; i < MU_MAX_TRAY; i++) if (!g_tray[i].used) { slot = i; break; }
+  if (slot < 0) return MU_ERR_FULL;
+
+  SDL_Tray *native_tray = NULL;
+  SDL_TrayMenu *native_menu = NULL;
+  if (!g_tray_test) {
+    SDL_Surface *icon = NULL;
+    unsigned char *pixels = NULL;
+    if (icon_len) {
+      char path[1024];
+      if (!tray_copy(path, sizeof(path), icon_path, icon_len)) return MU_ERR_ARG;
+      size_t size = 0;
+      void *data = SDL_LoadFile(path, &size);
+      if (!data) return MU_ERR_IO;
+      int w = 0, h = 0;
+      int decoded = image_decode(data, size, &pixels, &w, &h);
+      SDL_free(data);
+      if (decoded != MU_OK) return decoded;
+      icon = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, pixels, w * 4);
+      if (!icon) { stbi_image_free(pixels); return MU_ERR_PLATFORM; }
+    }
+    native_tray = SDL_CreateTray(icon, tip[0] ? tip : NULL);
+    if (icon) SDL_DestroySurface(icon);
+    if (pixels) stbi_image_free(pixels);
+    if (!native_tray) return MU_ERR_PLATFORM;
+    native_menu = SDL_CreateTrayMenu(native_tray);
+    if (!native_menu) { SDL_DestroyTray(native_tray); return MU_ERR_PLATFORM; }
+  }
+
+  MuTray *t = &g_tray[slot];
+  t->tray = native_tray;
+  t->menu = native_menu;
+  t->used = 1;
+  t->next_order = 0;
+  t->gen = (t->gen + 1) & 0x7ffff;
+  return mu_pack(slot, t->gen);
+}
+
+static void tray_release(int tray, MuTray *t) {
+  for (int i = 0; i < MU_MAX_TRAY_ENTRY; i++) {
+    MuTrayEntry *e = &g_tray_entry[i];
+    if (e->used && e->tray == tray) {
+      e->used = 0;
+      e->entry = NULL;
+      e->label[0] = '\0';
+    }
+  }
+  if (t->tray) SDL_DestroyTray(t->tray);
+  t->tray = NULL;
+  t->menu = NULL;
+  t->used = 0;
+  t->next_order = 0;
+}
+
+int mu_tray_destroy(int tray) {
+  MuTray *t = tray_of(tray);
+  if (!t) return MU_ERR_HANDLE;
+  tray_release(tray, t);
+  return MU_OK;
+}
+
+int mu_tray_entry_add(int tray, int kind, const uint8_t *label, size_t label_len,
+                      int enabled, int checked) {
+  MuTray *t = tray_of(tray);
+  if (!t) return MU_ERR_HANDLE;
+  if (kind < 0 || kind > 2 || (kind != 2 && !label_len) || (kind == 2 && label_len)) return MU_ERR_ARG;
+
+  int slot = -1;
+  for (int i = 0; i < MU_MAX_TRAY_ENTRY; i++) if (!g_tray_entry[i].used) { slot = i; break; }
+  if (slot < 0) return MU_ERR_FULL;
+  char text[MU_TRAY_LABEL_MAX + 1];
+  if (!tray_copy(text, sizeof(text), label, label_len)) return MU_ERR_ARG;
+
+  SDL_TrayEntry *native_entry = NULL;
+  SDL_TrayEntryFlags flags = kind == 1 ? SDL_TRAYENTRY_CHECKBOX : SDL_TRAYENTRY_BUTTON;
+  if (!enabled) flags |= SDL_TRAYENTRY_DISABLED;
+  if (kind == 1 && checked) flags |= SDL_TRAYENTRY_CHECKED;
+  if (!g_tray_test) {
+    native_entry = SDL_InsertTrayEntryAt(t->menu, -1, kind == 2 ? NULL : text, flags);
+    if (!native_entry) return MU_ERR_PLATFORM;
+  }
+
+  MuTrayEntry *e = &g_tray_entry[slot];
+  e->entry = native_entry;
+  e->tray = tray;
+  e->kind = kind;
+  e->enabled = enabled ? 1 : 0;
+  e->checked = kind == 1 && checked ? 1 : 0;
+  e->order = t->next_order++;
+  SDL_strlcpy(e->label, text, sizeof(e->label));
+  e->used = 1;
+  e->gen = (e->gen + 1) & 0x7ffff;
+  int handle = mu_pack(slot, e->gen);
+  if (native_entry && kind != 2)
+    SDL_SetTrayEntryCallback(native_entry, tray_callback, (void *)(intptr_t)handle);
+  return handle;
+}
+
+int mu_tray_entry_remove(int entry) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  if (!e) return MU_ERR_HANDLE;
+  if (e->entry) SDL_RemoveTrayEntry(e->entry);
+  e->entry = NULL;
+  e->used = 0;
+  e->label[0] = '\0';
+  return MU_OK;
+}
+
+int mu_tray_entry_set_label(int entry, const uint8_t *label, size_t len) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  if (!e) return MU_ERR_HANDLE;
+  if (e->kind == 2 || !len || !tray_copy(e->label, sizeof(e->label), label, len)) return MU_ERR_ARG;
+  if (e->entry) SDL_SetTrayEntryLabel(e->entry, e->label);
+  return MU_OK;
+}
+
+int mu_tray_entry_set_enabled(int entry, int enabled) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  if (!e) return MU_ERR_HANDLE;
+  if (e->kind == 2) return MU_ERR_ARG;
+  e->enabled = enabled ? 1 : 0;
+  if (e->entry) SDL_SetTrayEntryEnabled(e->entry, e->enabled != 0);
+  return MU_OK;
+}
+
+int mu_tray_entry_set_checked(int entry, int checked) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  if (!e) return MU_ERR_HANDLE;
+  if (e->kind != 1) return MU_ERR_ARG;
+  e->checked = checked ? 1 : 0;
+  if (e->entry) SDL_SetTrayEntryChecked(e->entry, e->checked != 0);
+  return MU_OK;
+}
+
+int mu_tray_entry_enabled(int entry) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  return e ? e->enabled : MU_ERR_HANDLE;
+}
+
+int mu_tray_entry_checked(int entry) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  if (!e) return MU_ERR_HANDLE;
+  return e->kind == 1 ? e->checked : MU_ERR_ARG;
+}
+
+int mu_tray_entry_kind(int entry) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  return e ? e->kind : MU_ERR_HANDLE;
+}
+
+int mu_tray_entry_byte(int entry, int pos) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  if (!e || pos < 0) return MU_ERR_HANDLE;
+  size_t len = strlen(e->label);
+  return (size_t)pos < len ? (unsigned char)e->label[pos] : -1;
+}
+
+int mu_tray_count(void) {
+  if (!g_ready) return MU_ERR_INIT;
+  int count = 0;
+  for (int i = 0; i < MU_MAX_TRAY; i++) if (g_tray[i].used) count++;
+  return count;
+}
+
+int mu_tray_entry_count(int tray) {
+  if (!tray_of(tray)) return MU_ERR_HANDLE;
+  int count = 0;
+  for (int i = 0; i < MU_MAX_TRAY_ENTRY; i++)
+    if (g_tray_entry[i].used && g_tray_entry[i].tray == tray) count++;
+  return count;
+}
+
+int mu_tray_entry_nth(int tray, int nth) {
+  if (!tray_of(tray)) return MU_ERR_HANDLE;
+  if (nth < 0) return MU_ERR_ARG;
+  int after = -1;
+  while (nth-- >= 0) {
+    int best = -1;
+    for (int i = 0; i < MU_MAX_TRAY_ENTRY; i++) {
+      MuTrayEntry *e = &g_tray_entry[i];
+      if (!e->used || e->tray != tray || e->order <= after) continue;
+      if (best < 0 || e->order < g_tray_entry[best].order) best = i;
+    }
+    if (best < 0) return MU_ERR_ARG;
+    after = g_tray_entry[best].order;
+    if (nth < 0) return mu_pack(best, g_tray_entry[best].gen);
+  }
+  return MU_ERR_ARG;
+}
+
+// Deterministic test hook. The event is queued, rather than invoking script
+// directly, so callback order and the loop's wake-up path are both exercised.
+int mu_tray_entry_click(int entry) {
+  MuTrayEntry *e = tray_entry_of(entry);
+  if (!e) return MU_ERR_HANDLE;
+  if (!g_tray_test) return MU_ERR_ARG;
+  if (!e->enabled || e->kind == 2) return MU_OK;
+  if (e->kind == 1) e->checked = e->checked ? 0 : 1;
+  tray_post(entry);
+  return MU_OK;
 }
 
 // ------------------------------------------------------------------- media
@@ -2381,6 +2684,19 @@ int mu_focus_push(int win, int gained) {
   return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
 }
 
+// Test hook: enqueue the same close request a window manager sends. This is
+// deliberately a request, not a forced destroy; the runtime's close handler
+// still decides whether the window closes or merely hides.
+int mu_window_close_push(int win) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+  e.window.windowID = s->id;
+  return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
+}
+
 // --------------------------------------------------------- notifications
 
 // The portal owns displayed notifications. Mullion keeps only one private bus
@@ -2769,6 +3085,10 @@ static int dispatch(SDL_Event *e, mu_event_cb cb, void *ctx) {
     default:
       if (e->type == g_dialog_event) return dispatch_dialog(e, cb, ctx);
       if (e->type == g_media_event) return 0;      // a wake-up only; the loop polls
+      if (e->type == g_tray_event) {
+        cb(EV_TRAY, e->user.code, 0, 0, 0, "", ctx);
+        return 1;
+      }
       return 0;
   }
 }
@@ -2898,9 +3218,12 @@ int mu_quit(void) {
     if (g_text[i].used) { text_cache_release(&g_text[i]); }
   for (int i = 0; i < MU_MAX_FONT; i++)
     if (g_font[i].used) font_release(&g_font[i], mu_pack(i, g_font[i].gen));
+  for (int i = 0; i < MU_MAX_TRAY; i++)
+    if (g_tray[i].used) tray_release(mu_pack(i, g_tray[i].gen), &g_tray[i]);
   for (int i = 0; i < MU_MAX_WIN; i++)
     if (g_win[i].used) { SDL_DestroyRenderer(g_win[i].r); SDL_DestroyWindow(g_win[i].w); g_win[i].used = 0; }
   if (g_ready) { TTF_Quit(); SDL_Quit(); g_ready = 0; }
   g_notification_test = 0;
+  g_tray_test = 0;
   return MU_OK;
 }

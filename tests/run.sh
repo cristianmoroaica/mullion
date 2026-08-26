@@ -64,6 +64,10 @@ echo "notifications"
 ./tests/notifications.sh || status=1
 
 echo
+echo "tray"
+./tests/tray.sh || status=1
+
+echo
 ./tests/net.sh || status=1
 
 echo

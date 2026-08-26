@@ -297,6 +297,30 @@ loop would pull from `ActionInvoked`; `tests/notifications` covers validation,
 replacement, removal, bounded capacity, UTF-8, action delivery, window raising,
 and shutdown cleanup.
 
+## Tray and window lifecycle
+
+`runtime/tray.ts` exposes persistent SDL system trays without retaining native
+callbacks inside script. `createTray(iconPath, tooltip)` returns a `Tray`, or
+`null` when the desktop has no tray host. A tray owns ordered button, checkbox,
+and separator entries; labels, enabled state, and checkbox state can change in
+place, while `dispose()` invalidates every child handle. Native storage is fixed
+at four trays and 64 total entries, and every slot is generation tagged.
+
+Tray selections cross into the existing SDL event queue and invoke application
+callbacks on the render thread. A `Win` can be hidden and shown without being
+destroyed, `onWindowCloseRequest` may turn a compositor close request into a
+hide, and `activateWindow` shows a hidden window before asking the compositor
+to raise it. The event loop remains alive with a tray and no windows, but still
+blocks in `SDL_WaitEventTimeout` while idle. It exits naturally after the last
+window and tray are gone.
+
+`MULLION_TRAY_TEST=1` replaces the platform tray with the same fixed handle
+tables and queues clicks through the same event path. The driver verbs
+`close` and `tray:key` cover close-to-tray, reopen, tray-only lifetime, and
+explicit quit. `tests/tray` also covers ordering, mutations, stale handles,
+capacity and cleanup; a real desktop smoke test creates and destroys the SDL
+tray backend.
+
 ## Images
 
 `<image src>` reads PNG, JPEG, GIF and WebP; content decides, not the
@@ -483,10 +507,11 @@ MULLION_DRIVE="click:285,84|type:Delta|click:595,84|shot:/tmp/a.bmp" ./out/tasks
 ```
 
 Applications can distinguish control focus from OS-window visibility. Each
-`Win` exposes `windowFocused(win)`, `isFocused()` answers whether any app window
-is focused, and `onWindowFocusChanged` reports per-window transitions. The
-driver accepts `focus` and `blur` (optionally followed by a 1-based window
-number) so background behavior is covered by the native event path in tests.
+`Win` exposes `windowFocused(win)` and `windowVisible(win)`, `isFocused()`
+answers whether any visible app window is focused, and `onWindowFocusChanged`
+reports per-window transitions. The driver accepts `focus` and `blur`
+(optionally followed by a 1-based window number) so background behavior is
+covered by the native event path in tests.
 
 ## Alpha scope
 
@@ -507,7 +532,8 @@ HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
 the desktop file chooser and file drops, audio and video playback with bounded
 asynchronous waveform peaks, anchored popovers for menus and pickers, and native
 desktop notifications with activation callbacks and window-raise requests.
-Native microphone recording, input enumeration and selection are also present.
+Persistent system trays, close interception, hide/show lifecycle, native
+microphone recording, input enumeration and selection are also present.
 
 Not yet: IME preedit, right-to-left text, accessibility,
 packaging beyond the bare binary. Linux and Wayland only.

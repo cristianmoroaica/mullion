@@ -25,6 +25,12 @@ import {
   invokeForTest as notificationInvokeForTest,
   tick as notificationsTick,
 } from "./notifications.js";
+import {
+  clickForTest as trayClickForTest,
+  count as trayCount,
+  dispatchClick as trayDispatchClick,
+  disposeAll as trayDisposeAll,
+} from "./tray.js";
 import { busy as recordingBusy, tick as recordingTick } from "./recording.js";
 import { layout, wrapStats } from "./layout.js";
 import {
@@ -43,6 +49,7 @@ import {
   EV_QUIT,
   EV_RESIZE,
   EV_TEXT,
+  EV_TRAY,
   EV_WHEEL,
   EV_WINDOW_CLOSE,
   cacheHits,
@@ -67,8 +74,12 @@ import {
   windowDestroy,
   windowHeight,
   windowFocused as nativeWindowFocused,
+  windowClosePush,
+  windowHide,
   windowRaise,
   windowScale,
+  windowShow,
+  windowVisible as nativeWindowVisible,
   windowWidth
 } from "./native.js";
 import { paint } from "./paint.js";
@@ -122,8 +133,12 @@ export class Win {
   height: number = 0;
   needsRedraw: boolean = true;
   open: boolean = true;
+  visible: boolean = true;
   /** OS-window focus, distinct from the focused control in `input.focusKey`. */
   focused: boolean = false;
+  /** Return true to close, or false after handling the request (for example by
+   *  hiding to a persistent tray). */
+  closeRequest: ((w: Win) => boolean) | null = null;
   constructor(background: Color, render: (t: Tree) => number) {
     this.background = background;
     this.render = render;
@@ -138,6 +153,7 @@ export function openWindow(cfg: Config, render: (t: Tree) => number): Win {
   const w = new Win(cfg.background, render);
   w.handle = windowCreate(cfg.width, cfg.height, cfg.title, cfg.resizable);
   w.focused = nativeWindowFocused(w.handle);
+  w.visible = nativeWindowVisible(w.handle);
   w.title = cfg.title;
   w.width = windowWidth(w.handle);
   w.height = windowHeight(w.handle);
@@ -156,13 +172,38 @@ export function closeWindow(w: Win): void {
   windowDestroy(w.handle);
 }
 
+/** Hide without destroying. Timers, sockets and tray callbacks remain live. */
+export function hideWindow(w: Win): void {
+  if (!w.open || !w.visible) return;
+  windowHide(w.handle);
+  w.visible = false;
+  focusChanged(w, false);
+}
+
+/** Show a previously hidden window and redraw its current application state. */
+export function showWindow(w: Win): void {
+  if (!w.open || w.visible) return;
+  windowShow(w.handle);
+  w.visible = true;
+  w.needsRedraw = true;
+  setFrontWindow(w.handle);
+}
+
+export function windowVisible(w: Win): boolean { return w.open && w.visible; }
+
+/** Override the window manager's close request. Returning false keeps the
+ *  window object alive; returning true accepts the normal close. */
+export function onWindowCloseRequest(w: Win, handler: ((w: Win) => boolean) | null): void {
+  w.closeRequest = handler;
+}
+
 /** Whether `w` currently holds keyboard focus according to the window system. */
-export function windowFocused(w: Win): boolean { return w.open && w.focused; }
+export function windowFocused(w: Win): boolean { return w.open && w.visible && w.focused; }
 
 /** Whether any open window in this application currently holds OS focus. */
 export function isFocused(): boolean {
   for (let i = 0; i < wins.length; i++) {
-    if (wins[i]!.open && wins[i]!.focused) return true;
+    if (wins[i]!.open && wins[i]!.visible && wins[i]!.focused) return true;
   }
   return false;
 }
@@ -176,7 +217,9 @@ export function activateWindow(w?: Win): boolean {
       if (wins[i]!.open) { target = wins[i]!; break; }
     }
   }
-  return target !== null && target.open && windowRaise(target.handle);
+  if (target === null || !target.open) return false;
+  if (!target.visible) showWindow(target);
+  return windowRaise(target.handle);
 }
 
 export type FocusListener = (w: Win, focused: boolean) => void;
@@ -232,10 +275,12 @@ export { input };
  *  is unambiguous; multi-window apps mark the window they changed. */
 export function invalidate(): void { invalidateAll(); }
 
-export function run(cfg: Config, render: (t: Tree) => number): void {
+export function run(cfg: Config, render: (t: Tree) => number,
+                    ready?: (w: Win) => void): void {
   init();
   const first = openWindow(cfg, render);
   setScale(windowScale(first.handle));
+  if (ready !== undefined) ready(first);
   runLoop();
 }
 
@@ -258,7 +303,7 @@ function buildTree(w: Win): Tree {
 
 /** Draw one window if it has asked to be redrawn. Returns whether it painted. */
 function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boolean): boolean {
-  if (!w.open || !w.needsRedraw) return false;
+  if (!w.open || !w.visible || !w.needsRedraw) return false;
   const started = ticks();
   let previous = buildTree(w);
   // A popover whose anchor went away tells its handler now, and one that has
@@ -310,13 +355,12 @@ export function runLoop(): void {
     for (let i = 0; i < wins.length; i++) drawIfNeeded(wins[i]!, capturePath, capturingNow);
 
     if (exitAfter > 0 && stats.frames >= exitAfter) break;
-    if (windowCount() === 0) break;
+    if (windowCount() === 0 && trayCount() === 0) break;
 
     // The first open window is the one a scripted test drives and the one that
     // keyboard input lands in when nothing else has focus.
     let active: Win | null = null;
     for (let i = 0; i < wins.length && active === null; i++) if (wins[i]!.open) active = wins[i]!;
-    if (active === null) break;
 
     const out = new Dispatch();
     // One handler for real events and for the ones a script queues natively,
@@ -326,12 +370,19 @@ export function runLoop(): void {
       // Chooser answers name a request, not a window.
       if (type === EV_PICK_FILE) { pickFile(a, b, sTxt); return; }
       if (type === EV_PICK_DONE) { pickDone(a, b, c, sTxt); out.redraw = true; return; }
+      if (type === EV_TRAY) { if (trayDispatchClick(a)) out.redraw = true; return; }
       const w = winOf(a);
       // An event for a window we have already closed is not an error: the
       // compositor may have queued it before the destroy landed.
       if (w === null) return;
       const t = w.tree;
-      if (type === EV_WINDOW_CLOSE) { closeWindow(w); return; }
+      if (type === EV_WINDOW_CLOSE) {
+        // scriptc currently requires an indirect function field to be copied
+        // to a local before invocation (mullion#20).
+        const closeRequest = w.closeRequest;
+        if (closeRequest === null || closeRequest(w)) closeWindow(w);
+        return;
+      }
       if (type === EV_RESIZE) {
         w.width = b; w.height = c;
         w.needsRedraw = true;
@@ -361,8 +412,16 @@ export function runLoop(): void {
       const colon = action.indexOf(":");
       const verb = colon < 0 ? action : action.substring(0, colon);
       const arg = colon < 0 ? "" : action.substring(colon + 1);
-      const t = active.tree;
-      if (verb === "click") {
+      if (verb === "tray") {
+        if (!trayClickForTest(arg)) throw new Error("mullion: no tray entry '" + arg + "'");
+        pumpEvents(handle);
+      } else {
+        if (active === null) throw new Error("mullion: drive action '" + verb + "' needs an open window");
+        const t = active.tree;
+        if (verb === "close") {
+          windowClosePush(active.handle);
+          pumpEvents(handle);
+        } else if (verb === "click") {
         const comma = arg.indexOf(",");
         const x = parseInt(arg.substring(0, comma), 10);
         const y = parseInt(arg.substring(comma + 1), 10);
@@ -460,14 +519,15 @@ export function runLoop(): void {
       } else {
         throw new Error("mullion: unknown drive action '" + verb + "'");
       }
+      }
       // A request refused before it left the process answers on the next
       // turn; a script that expects the error must see it before its next step.
-      if (filesTick()) active.needsRedraw = true;
-      if (mediaTick()) active.needsRedraw = true;
-      if (recordingTick()) active.needsRedraw = true;
-      if (notificationsTick()) active.needsRedraw = true;
+      if (filesTick() && active !== null) active.needsRedraw = true;
+      if (mediaTick() && active !== null) active.needsRedraw = true;
+      if (recordingTick() && active !== null) active.needsRedraw = true;
+      if (notificationsTick() && active !== null) active.needsRedraw = true;
       if (out.quit) running = false;
-      active.needsRedraw = true;
+      if (active !== null) active.needsRedraw = true;
       continue;
     }
 
@@ -537,6 +597,7 @@ export function runLoop(): void {
   wsCloseAll();
   clearTimers();
   closeAll();
+  trayDisposeAll();
   for (let i = 0; i < wins.length; i++) if (wins[i]!.open) closeWindow(wins[i]!);
   quit();
 }

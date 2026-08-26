@@ -14,8 +14,29 @@ declare function muWindowHeight(win: number): number;
 declare function muWindowScaleX1000(win: number): number;
 declare function muWindowSetTitle(win: number, title: string): number;
 declare function muWindowRaise(win: number): number;
+declare function muWindowHide(win: number): number;
+declare function muWindowShow(win: number): number;
+declare function muWindowVisible(win: number): number;
 declare function muWindowFocused(win: number): number;
 declare function muFocusPush(win: number, gained: number): number;
+declare function muWindowClosePush(win: number): number;
+
+declare function muTrayCreate(iconPath: string, tooltip: string): number;
+declare function muTrayDestroy(tray: number): number;
+declare function muTrayEntryAdd(tray: number, kind: number, label: string,
+                                enabled: number, checked: number): number;
+declare function muTrayEntryRemove(entry: number): number;
+declare function muTrayEntrySetLabel(entry: number, label: string): number;
+declare function muTrayEntrySetEnabled(entry: number, enabled: number): number;
+declare function muTrayEntrySetChecked(entry: number, checked: number): number;
+declare function muTrayEntryEnabled(entry: number): number;
+declare function muTrayEntryChecked(entry: number): number;
+declare function muTrayEntryKind(entry: number): number;
+declare function muTrayEntryByte(entry: number, pos: number): number;
+declare function muTrayCount(): number;
+declare function muTrayEntryCount(tray: number): number;
+declare function muTrayEntryNth(tray: number, nth: number): number;
+declare function muTrayEntryClick(entry: number): number;
 
 declare function muFontOpen(name: string, sizePt: number): number;
 declare function muFontAddFallback(font: number, fallback: number): number;
@@ -146,6 +167,7 @@ export const EV_WINDOW_CLOSE = 10;
 export const EV_FOCUS_IN = 11;
 export const EV_FOCUS_OUT = 12;
 export const EV_MOUSE_LEAVE = 13;
+export const EV_TRAY = 19;
 
 export const CURSOR_DEFAULT = 0;
 export const CURSOR_POINTER = 1;
@@ -160,6 +182,10 @@ export function windowFocused(win: number): boolean {
 /** Test hook: queue a window focus event through the real native event path. */
 export function focusPush(win: number, gained: boolean): void {
   check(muFocusPush(win, gained ? 1 : 0), "focus push");
+}
+/** Test hook: queue a close request through the real native event path. */
+export function windowClosePush(win: number): void {
+  check(muWindowClosePush(win), "window close push");
 }
 
 export function init(): void { check(muInit(), "init"); }
@@ -176,6 +202,58 @@ export function windowSetTitle(win: number, title: string): void { check(muWindo
 /** Ask the desktop to raise and focus a window. Policy may refuse the request,
  *  so notification activation treats false as recoverable. */
 export function windowRaise(win: number): boolean { return muWindowRaise(win) >= 0; }
+export function windowHide(win: number): void { check(muWindowHide(win), "window hide"); }
+export function windowShow(win: number): void { check(muWindowShow(win), "window show"); }
+export function windowVisible(win: number): boolean {
+  return check(muWindowVisible(win), "window visible") !== 0;
+}
+
+// --------------------------------------------------------------------- tray
+
+/** Raw creation result: a handle, or a recoverable negative code when this
+ *  desktop does not offer a system tray. */
+export function trayCreate(iconPath: string, tooltip: string): number {
+  return muTrayCreate(iconPath, tooltip);
+}
+export function trayDestroy(tray: number): void { check(muTrayDestroy(tray), "tray destroy"); }
+export function trayEntryAdd(tray: number, kind: number, label: string,
+                             enabled: boolean, checked: boolean): number {
+  return muTrayEntryAdd(tray, kind, label, enabled ? 1 : 0, checked ? 1 : 0);
+}
+export function trayEntryRemove(entry: number): void {
+  check(muTrayEntryRemove(entry), "tray entry remove");
+}
+export function trayEntrySetLabel(entry: number, label: string): void {
+  check(muTrayEntrySetLabel(entry, label), "tray entry label");
+}
+export function trayEntrySetEnabled(entry: number, enabled: boolean): void {
+  check(muTrayEntrySetEnabled(entry, enabled ? 1 : 0), "tray entry enabled");
+}
+export function trayEntrySetChecked(entry: number, checked: boolean): void {
+  check(muTrayEntrySetChecked(entry, checked ? 1 : 0), "tray entry checked");
+}
+export function trayEntryEnabled(entry: number): boolean {
+  return check(muTrayEntryEnabled(entry), "tray entry enabled") !== 0;
+}
+export function trayEntryChecked(entry: number): boolean {
+  return check(muTrayEntryChecked(entry), "tray entry checked") !== 0;
+}
+export function trayEntryKind(entry: number): number {
+  return check(muTrayEntryKind(entry), "tray entry kind");
+}
+export function trayEntryByte(entry: number, pos: number): number {
+  return muTrayEntryByte(entry, pos);
+}
+export function trayCount(): number { return check(muTrayCount(), "tray count"); }
+export function trayEntryCount(tray: number): number {
+  return check(muTrayEntryCount(tray), "tray entry count");
+}
+export function trayEntryNth(tray: number, nth: number): number {
+  return check(muTrayEntryNth(tray, nth), "tray entry nth");
+}
+export function trayEntryClick(entry: number): void {
+  check(muTrayEntryClick(entry), "tray entry click");
+}
 
 export function fontOpen(name: string, sizePt: number): number {
   return check(muFontOpen(name, sizePt), "font open '" + name + "'");
