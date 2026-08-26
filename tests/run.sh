@@ -48,6 +48,10 @@ echo "popover"
 bash tests/popover.sh || status=1
 
 echo
+echo "reclip"
+bash tests/reclip.sh || status=1
+
+echo
 echo "media"
 ./tests/media.sh || status=1
 
