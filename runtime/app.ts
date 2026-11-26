@@ -386,6 +386,32 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
 }
 
 /** The main loop, shared by single- and multi-window apps. */
+/** A drive verb's point, x then y: "x,y", or "@key" for the centre of the
+ *  keyed node where it is on screen now, so a test survives the layout
+ *  moving around it. */
+function drivePointX(t: Tree, arg: string, verb: string): number {
+  if (arg.charAt(0) !== "@") return parseInt(arg.substring(0, arg.indexOf(",")), 10);
+  const id = findByKey(t, arg.substring(1));
+  if (id < 0) {
+    throw new Error("mullion: drive " + verb + " found no node with key '" + arg.substring(1) + "'");
+  }
+  const node = t.node(id);
+  return Math.floor(node.x + node.w / 2);
+}
+
+function drivePointY(t: Tree, arg: string): number {
+  if (arg.charAt(0) !== "@") return parseInt(arg.substring(arg.indexOf(",") + 1), 10);
+  const node = t.node(findByKey(t, arg.substring(1)));
+  let scrolled = 0;
+  let up = node.parent;
+  while (up >= 0) {
+    const parent = t.node(up);
+    if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
+    up = parent.parent;
+  }
+  return Math.floor(node.y + node.h / 2 - scrolled);
+}
+
 export function runLoop(): void {
   const capturePath = process.env["MULLION_CAPTURE"];
   const exitAfterRaw = process.env["MULLION_EXIT_AFTER"];
@@ -482,29 +508,8 @@ export function runLoop(): void {
           windowClosePush(active.handle);
           pumpEvents(handle);
         } else if (verb === "click") {
-        let x = 0;
-        let y = 0;
-        if (arg.charAt(0) === "@") {
-          // "click:@key" presses the centre of the keyed node where it is on
-          // screen now, so a test survives the layout moving around it.
-          const key = arg.substring(1);
-          const id = findByKey(t, key);
-          if (id < 0) throw new Error("mullion: drive click found no node with key '" + key + "'");
-          const node = t.node(id);
-          let scrolled = 0;
-          let up = node.parent;
-          while (up >= 0) {
-            const parent = t.node(up);
-            if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
-            up = parent.parent;
-          }
-          x = Math.floor(node.x + node.w / 2);
-          y = Math.floor(node.y + node.h / 2 - scrolled);
-        } else {
-          const comma = arg.indexOf(",");
-          x = parseInt(arg.substring(0, comma), 10);
-          y = parseInt(arg.substring(comma + 1), 10);
-        }
+        const x = drivePointX(t, arg, "click");
+        const y = drivePointY(t, arg);
         if (driveTrace) {
           // Names what a coordinate lands on: the nearest keyed node under it.
           let hit = hitTop(t, x, y);
@@ -536,9 +541,8 @@ export function runLoop(): void {
       } else if (verb === "wheel") {
         wheel(t, io, out, parseInt(arg, 10));
       } else if (verb === "move") {
-        const comma = arg.indexOf(",");
-        mouseMove(t, io, out, parseInt(arg.substring(0, comma), 10),
-                  parseInt(arg.substring(comma + 1), 10));
+        // "move:x,y" or "move:@key": the pointer goes there, as hovering does.
+        mouseMove(t, io, out, drivePointX(t, arg, "move"), drivePointY(t, arg));
       } else if (verb === "resize") {
         // The logical size only, which is all a compositor's resize changes.
         const comma = arg.indexOf(",");
