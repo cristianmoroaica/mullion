@@ -33,5 +33,9 @@ check "Return again submits the cleared draft" \
   "$(drive "click:60,26|type:one|key:13|type:two|key:13" | tr '\n' ';')" "submit one;submit two;"
 check "a field without onSubmit ignores Return" "$(drive "click:60,68|type:x|key:13")" "plain x"
 
+# A click can name its target by key instead of by coordinates.
+check "click:@key reaches the keyed field" "$(drive "click:@draft|type:keyed|key:13")" "submit keyed"
+check "click:@key on the second field" "$(drive "click:@plain|type:y|key:13")" "plain y"
+
 echo "  submit: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

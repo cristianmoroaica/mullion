@@ -5,11 +5,13 @@
 // 60 Hz render loop over a static screen would give up most of the efficiency
 // this project exists to demonstrate.
 
-import { Color, Tree, rgb } from "./dom.js";
+import { Color, TAG_SCROLL, Tree, rgb } from "./dom.js";
 import {
   Dispatch,
   input,
   carryScroll,
+  findByKey,
+  hitTop,
   keyDown,
   settlePopovers,
   mouseDown,
@@ -339,12 +341,15 @@ export function runLoop(): void {
   // hit testing, focus and handler dispatch that real events do, so a test that
   // clicks a button exercises the path a user's click takes.
   //   MULLION_DRIVE="click:120,80|type:write the docs|click:640,84|shot:/tmp/a.bmp"
+  // A click takes window coordinates or "@key", the centre of a keyed node.
   // Under MULLION_DIALOG_TEST a chooser stays silent until the script answers
   // it: "pick:" with newline-separated paths (none to cancel), or "pickfail:"
   // with a reason. "drop:" delivers newline-separated paths as a file drop.
   const driveRaw = process.env["MULLION_DRIVE"];
   const drive: string[] = driveRaw === undefined || driveRaw.length === 0 ? [] : driveRaw.split("|");
   let driveAt = 0;
+  // MULLION_DRIVE_TRACE logs each scripted click with the key it landed on.
+  const driveTrace = process.env["MULLION_DRIVE_TRACE"] !== undefined;
 
   const io = input;
   let running = true;
@@ -422,9 +427,36 @@ export function runLoop(): void {
           windowClosePush(active.handle);
           pumpEvents(handle);
         } else if (verb === "click") {
-        const comma = arg.indexOf(",");
-        const x = parseInt(arg.substring(0, comma), 10);
-        const y = parseInt(arg.substring(comma + 1), 10);
+        let x = 0;
+        let y = 0;
+        if (arg.charAt(0) === "@") {
+          // "click:@key" presses the centre of the keyed node where it is on
+          // screen now, so a test survives the layout moving around it.
+          const key = arg.substring(1);
+          const id = findByKey(t, key);
+          if (id < 0) throw new Error("mullion: drive click found no node with key '" + key + "'");
+          const node = t.node(id);
+          let scrolled = 0;
+          let up = node.parent;
+          while (up >= 0) {
+            const parent = t.node(up);
+            if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
+            up = parent.parent;
+          }
+          x = Math.floor(node.x + node.w / 2);
+          y = Math.floor(node.y + node.h / 2 - scrolled);
+        } else {
+          const comma = arg.indexOf(",");
+          x = parseInt(arg.substring(0, comma), 10);
+          y = parseInt(arg.substring(comma + 1), 10);
+        }
+        if (driveTrace) {
+          // Names what a coordinate lands on: the nearest keyed node under it.
+          let hit = hitTop(t, x, y);
+          while (hit >= 0 && t.node(hit).key.length === 0) hit = t.node(hit).parent;
+          console.log("drive:click:" + String(x) + "," + String(y) + ":" +
+                      (hit >= 0 ? t.node(hit).key : ""));
+        }
         mouseMove(t, io, out, x, y);
         mouseDown(t, io, out, x, y);
         mouseUp(t, io, out, x, y);
