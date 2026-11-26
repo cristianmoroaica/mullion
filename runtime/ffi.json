@@ -510,6 +510,43 @@
       "returns": "i32"
     },
     {
+      "name": "muClipboardSetFile",
+      "symbol": "mu_clipboard_set_file",
+      "params": [
+        "string",
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muClipboardMediaPoll",
+      "symbol": "mu_clipboard_media_poll",
+      "params": [],
+      "returns": "i32"
+    },
+    {
+      "name": "muClipboardMediaLength",
+      "symbol": "mu_clipboard_media_length",
+      "params": [],
+      "returns": "i32"
+    },
+    {
+      "name": "muClipboardMediaByte",
+      "symbol": "mu_clipboard_media_byte",
+      "params": [
+        "i32"
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muClipboardMediaSave",
+      "symbol": "mu_clipboard_media_save",
+      "params": [
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
       "name": "muNowMs",
       "symbol": "mu_now_ms",
       "params": [],

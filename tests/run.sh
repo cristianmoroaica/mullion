@@ -65,6 +65,8 @@ bash tests/popover.sh || status=1
 echo
 echo "richtext"
 bash tests/richtext.sh || status=1
+echo "paste"
+bash tests/paste.sh || status=1
 
 echo
 echo "reclip"

@@ -129,6 +129,11 @@ declare function muRecordCount(): number;
 declare function muClipboardSet(text: string): number;
 declare function muClipboardPoll(): number;
 declare function muClipboardByte(i: number): number;
+declare function muClipboardSetFile(mime: string, path: string): number;
+declare function muClipboardMediaPoll(): number;
+declare function muClipboardMediaLength(): number;
+declare function muClipboardMediaByte(i: number): number;
+declare function muClipboardMediaSave(path: string): number;
 
 declare function muNowMs(): number;
 
@@ -501,6 +506,77 @@ export function clipboardGet(): string {
   if (n <= 0) return "";
   const bytes: number[] = [];
   for (let i = 0; i < n; i++) bytes.push(muClipboardByte(i));
+  return decodeUtf8(bytes);
+}
+
+/** Puts a file's bytes on the clipboard as `mime`, for example a picture as
+ *  "image/png". */
+export function clipboardSetFile(mime: string, path: string): void {
+  check(muClipboardSetFile(mime, path), "clipboard set file");
+}
+
+/** What the clipboard holds besides text. */
+export class ClipboardMedia {
+  /** "image" for a picture, "files" for files copied in a file manager, ""
+   *  for neither. */
+  kind: string = "";
+  /** For a picture, the file extension its format takes: png, jpg, webp, gif. */
+  extension: string = "";
+  /** For copied files, their paths. */
+  files: string[] = [];
+}
+
+const MEDIA_EXTENSIONS = ["", "png", "jpg", "webp", "gif"];
+
+/** Looks for a picture or copied files on the clipboard. A picture stays
+ *  staged until the next look, to be written with `clipboardMediaSave`. Like
+ *  `clipboardGet`, read it on paste, not every frame. */
+export function clipboardMedia(): ClipboardMedia {
+  const out = new ClipboardMedia();
+  const kind = muClipboardMediaPoll();
+  if (kind >= 1 && kind <= 4) {
+    out.kind = "image";
+    out.extension = MEDIA_EXTENSIONS[kind]!;
+  } else if (kind === 5) {
+    const n = muClipboardMediaLength();
+    let line = "";
+    for (let i = 0; i <= n; i++) {
+      const c = i < n ? muClipboardMediaByte(i) : 10;
+      if (c === 10 || c === 13) {
+        const path = fileUriPath(line);
+        if (path.length > 0) out.files.push(path);
+        line = "";
+      } else {
+        line += String.fromCharCode(c);
+      }
+    }
+    if (out.files.length > 0) out.kind = "files";
+  }
+  return out;
+}
+
+/** Writes the staged picture to `path`, which must not exist yet. Returns
+ *  whether it was written. */
+export function clipboardMediaSave(path: string): boolean { return muClipboardMediaSave(path) === 0; }
+
+/** The local path a file:// URI names, percent-escapes decoded; "" for any
+ *  other line of a uri-list (a comment, another scheme, another host). */
+export function fileUriPath(uri: string): string {
+  let rest = "";
+  if (uri.startsWith("file:///")) rest = uri.substring(7);
+  else if (uri.startsWith("file://localhost/")) rest = uri.substring(16);
+  else return "";
+  const bytes: number[] = [];
+  let i = 0;
+  while (i < rest.length) {
+    const c = rest.charCodeAt(i);
+    if (c === 37 && i + 2 < rest.length) {
+      const v = parseInt(rest.substring(i + 1, i + 3), 16);
+      if (!isNaN(v)) { bytes.push(v); i += 3; continue; }
+    }
+    bytes.push(c & 0xff);
+    i++;
+  }
   return decodeUtf8(bytes);
 }
 

@@ -2347,6 +2347,85 @@ int mu_clipboard_byte(int i) {
   return (unsigned char)g_clip[i];
 }
 
+// What the clipboard holds besides text: a picture (a screenshot, an image
+// copied in a browser) or files copied in a file manager. The data is staged
+// here; a picture is written whole by `mu_clipboard_media_save`, so megabytes
+// never cross the FFI a byte at a time, and a file list is read back like text.
+static const char *const MU_MEDIA_MIMES[] = {
+  "image/png", "image/jpeg", "image/webp", "image/gif", "text/uri-list",
+};
+static void  *g_pasted;
+static size_t g_pasted_len;
+
+// Stages the first kind on offer, pictures first: 1 png, 2 jpeg, 3 webp,
+// 4 gif, 5 a list of copied files; 0 when there is none of them.
+int mu_clipboard_media_poll(void) {
+  if (!g_ready) return MU_ERR_INIT;
+  if (g_pasted) { SDL_free(g_pasted); g_pasted = NULL; g_pasted_len = 0; }
+  for (int k = 0; k < (int)SDL_arraysize(MU_MEDIA_MIMES); k++) {
+    if (!SDL_HasClipboardData(MU_MEDIA_MIMES[k])) continue;
+    size_t len = 0;
+    void *data = SDL_GetClipboardData(MU_MEDIA_MIMES[k], &len);
+    if (!data || len == 0) { SDL_free(data); continue; }
+    g_pasted = data;
+    g_pasted_len = len;
+    return k + 1;
+  }
+  return 0;
+}
+
+int mu_clipboard_media_length(void) { return g_pasted ? (int)g_pasted_len : 0; }
+
+int mu_clipboard_media_byte(int i) {
+  if (!g_pasted || i < 0 || (size_t)i >= g_pasted_len) return MU_ERR_ARG;
+  return ((const unsigned char *)g_pasted)[i];
+}
+
+// A file's bytes offered on the clipboard as `mime` (a picture to copy, or a
+// test's stand-in for one). The bytes are kept here until the next offer,
+// since the compositor asks for them whenever another app pastes.
+static void  *g_offer;
+static size_t g_offer_len;
+static char   g_offer_mime[128];
+
+static const void *mu_offer_data(void *userdata, const char *mime, size_t *size) {
+  (void)userdata;
+  if (g_offer && mime && SDL_strcmp(mime, g_offer_mime) == 0) { *size = g_offer_len; return g_offer; }
+  *size = 0;
+  return NULL;
+}
+
+int mu_clipboard_set_file(const uint8_t *mime, size_t mime_len, const uint8_t *path, size_t path_len) {
+  if (!g_ready) return MU_ERR_INIT;
+  char p[4096];
+  if (mime_len == 0 || mime_len >= sizeof g_offer_mime || path_len == 0 || path_len >= sizeof p) return MU_ERR_ARG;
+  SDL_memcpy(p, path, path_len); p[path_len] = '\0';
+  size_t len = 0;
+  void *data = SDL_LoadFile(p, &len);
+  if (!data) return MU_ERR_PLATFORM;
+  if (g_offer) SDL_free(g_offer);
+  g_offer = data;
+  g_offer_len = len;
+  SDL_memcpy(g_offer_mime, mime, mime_len); g_offer_mime[mime_len] = '\0';
+  const char *mimes[1] = { g_offer_mime };
+  return SDL_SetClipboardData(mu_offer_data, NULL, NULL, mimes, 1) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+// Writes the staged data to `path`, which must not exist yet.
+int mu_clipboard_media_save(const uint8_t *path, size_t len) {
+  if (!g_pasted) return MU_ERR_ARG;
+  char p[4096];
+  if (len == 0 || len >= sizeof p) return MU_ERR_ARG;
+  SDL_memcpy(p, path, len); p[len] = '\0';
+  if (SDL_GetPathInfo(p, NULL)) return MU_ERR_ARG;
+  SDL_IOStream *io = SDL_IOFromFile(p, "wb");
+  if (!io) return MU_ERR_PLATFORM;
+  size_t written = SDL_WriteIO(io, g_pasted, g_pasted_len);
+  bool closed = SDL_CloseIO(io);
+  if (written != g_pasted_len || !closed) { SDL_RemovePath(p); return MU_ERR_PLATFORM; }
+  return MU_OK;
+}
+
 // ------------------------------------------------------------------ timing
 
 // Milliseconds since init, as a double so long-running windows do not wrap and

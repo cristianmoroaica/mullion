@@ -65,6 +65,12 @@ export function hasSelection(io: Input): boolean { return io.caret !== io.anchor
  *  painter can read focus without importing the loop that drives it. */
 export const input = new Input();
 
+/** Called on Ctrl+V in an editable field, with the field's key, before the
+ *  clipboard's text is pasted. Returning true takes the paste: the app has
+ *  used what the clipboard holds (a picture, copied files) and no text goes in. */
+let pasteHandler: ((fieldKey: string) => boolean) | null = null;
+export function onPaste(handler: ((fieldKey: string) => boolean) | null): void { pasteHandler = handler; }
+
 /** Whether the pointer is over the node keyed `key` or anything inside it,
  *  as of the last frame laid out or pointer move. */
 export function hovering(key: string): boolean {
@@ -749,6 +755,8 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
     return;
   }
   if (ctrl && key === KEY_V && editable) {
+    // The app may take the paste first: a picture or copied files.
+    if (pasteHandler !== null && pasteHandler(node.key)) { out.redraw = true; return; }
     const pasted = clipboardGet();
     if (pasted.length > 0) replaceSelection(t, io, out, node, pasted);
     return;

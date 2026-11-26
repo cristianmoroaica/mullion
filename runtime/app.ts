@@ -21,6 +21,7 @@ import {
   mouseUp,
   contextPress,
   hovering,
+  onPaste,
   refreshHover,
   textInput as dispatchTextInput,
   wheel
@@ -83,6 +84,7 @@ import {
   windowHeight,
   windowFocused as nativeWindowFocused,
   windowClosePush,
+  clipboardSetFile,
   windowHide,
   windowRaise,
   windowScale,
@@ -277,7 +279,7 @@ export function invalidateAll(): void {
 /** Live pointer and focus state, re-exported so an app can style hover, pressed
  *  and focused controls — the equivalent of :hover and :focus, resolved in the
  *  app rather than in a stylesheet. */
-export { input, hovering };
+export { input, hovering, onPaste };
 
 /** Give keyboard focus to the control with this key, as a click on it would,
  *  with the caret after the last character of its value. For an action that
@@ -592,6 +594,11 @@ export function runLoop(): void {
         contextPress(t, io, out, x, y);
       } else if (verb === "type") {
         dispatchTextInput(t, io, out, arg);
+      } else if (verb === "clipfile") {
+        // "clipfile:mime,path": puts a file on the clipboard, as a picture
+        // copied elsewhere would be, for a paste that follows.
+        const comma = arg.indexOf(",");
+        clipboardSetFile(arg.substring(0, comma), arg.substring(comma + 1));
       } else if (verb === "burst") {
         // Keys typed faster than frames are drawn: one text event per
         // character, all handled against the same frame's tree.
