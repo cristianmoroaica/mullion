@@ -11,6 +11,7 @@ import {
   Dispatch,
   input,
   carryScroll,
+  scrollKeyToEnd,
   findByKey,
   hitTop,
   keyDown,
@@ -286,6 +287,17 @@ export function focusControl(key: string): void {
   invalidateAll();
 }
 
+/** Scroll views an action asked to see the end of, by key, not yet rendered. */
+const pendingScrollEnd: string[] = [];
+
+/** Scroll the <scroll> with this key to its end at the next render, wherever
+ *  the user left it. For an action whose result is at the end: sending a
+ *  message shows it. A key no scroll view has yet applies when one appears. */
+export function scrollToEnd(key: string): void {
+  if (pendingScrollEnd.indexOf(key) < 0) pendingScrollEnd.push(key);
+  invalidateAll();
+}
+
 /** Repaint on the next turn. Kept for single-window apps, where "the window"
  *  is unambiguous; multi-window apps mark the window they changed. */
 export function invalidate(): void { invalidateAll(); }
@@ -310,6 +322,9 @@ function buildTree(w: Win): Tree {
   useMediaWindow(w.handle);
   next.root = w.render(next);
   carryScroll(w.tree, next);
+  for (let i = pendingScrollEnd.length - 1; i >= 0; i--) {
+    if (scrollKeyToEnd(next, pendingScrollEnd[i]!)) pendingScrollEnd.splice(i, 1);
+  }
   const previous = w.tree;
   w.tree = next;
   layout(w.tree, w.width, w.height, previous);

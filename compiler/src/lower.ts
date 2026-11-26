@@ -59,7 +59,7 @@ const STYLE_FIELDS: Record<string, string[]> = {
   minWidth: ["minWidth"], minHeight: ["minHeight"], maxLines: ["maxLines"],
   grow: ["grow"], gap: ["gap"],
   radius: ["radius"], borderWidth: ["borderWidth"],
-  fontSize: ["fontSize"], bold: ["bold"], clip: ["clip"],
+  fontSize: ["fontSize"], bold: ["bold"], clip: ["clip"], followEnd: ["followEnd"],
   left: ["left"], top: ["top"], right: ["right"], bottom: ["bottom"],
   zIndex: ["zIndex"], opacity: ["opacity"],
   padding: ["padTop", "padRight", "padBottom", "padLeft"],

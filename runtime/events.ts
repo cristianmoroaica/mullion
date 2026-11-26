@@ -4,7 +4,7 @@
 // rebuilt from scratch on every render — an index would point at a different
 // node one frame later.
 
-import { Node, TAG_INPUT, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
+import { DIR_ROW, Node, TAG_INPUT, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
 import { CURSOR_DEFAULT, CURSOR_POINTER, clipboardGet, clipboardSet, setCursor } from "./native.js";
 import { lineHeight, width } from "./fonts.js";
 import { fieldRows } from "./layout.js";
@@ -146,10 +146,38 @@ export function findByKey(t: Tree, key: string): number {
 export function carryScroll(from: Tree, to: Tree): void {
   for (let i = 0; i < to.nodes.length; i++) {
     const dst = to.nodes[i]!;
-    if (dst.tag !== TAG_SCROLL || dst.key.length === 0) continue;
-    const src = findByKey(from, dst.key);
-    if (src >= 0) dst.scrollY = from.nodes[src]!.scrollY;
+    if (dst.tag !== TAG_SCROLL) continue;
+    const src = dst.key.length === 0 ? -1 : findByKey(from, dst.key);
+    if (src < 0) {
+      // A view that follows its end opens there.
+      if (dst.style.followEnd) dst.scrollY = SCROLL_END;
+      continue;
+    }
+    const was = from.nodes[src]!;
+    dst.scrollY = was.scrollY;
+    if (dst.style.followEnd && scrollAtEnd(was)) dst.scrollY = SCROLL_END;
   }
+}
+
+/** An offset past any content. Layout clamps a scroll view's offset to what
+ *  its content overflows by, so this lands on the end. */
+export const SCROLL_END = 1073741823;
+
+/** Whether a laid-out scroll view shows the end of its content. */
+function scrollAtEnd(node: Node): boolean {
+  const s = node.style;
+  const row = s.direction === DIR_ROW;
+  const inner = row ? node.w - s.padLeft - s.padRight : node.h - s.padTop - s.padBottom;
+  return node.scrollY >= (row ? node.contentW : node.contentH) - inner - 1;
+}
+
+/** Put the keyed scroll view at its end. False when the tree has no such
+ *  view. Layout clamps the offset, so call it before layout. */
+export function scrollKeyToEnd(t: Tree, key: string): boolean {
+  const id = findByKey(t, key);
+  if (id < 0 || t.nodes[id]!.tag !== TAG_SCROLL) return false;
+  t.nodes[id]!.scrollY = SCROLL_END;
+  return true;
 }
 
 export class Dispatch {

@@ -108,6 +108,9 @@ export class Style {
   fontSize: number = 15;
   bold: boolean = false;
   clip: boolean = false;
+  /** For a scroll view: start at the end and stay there as the content grows,
+   *  until the user scrolls away from it. */
+  followEnd: boolean = false;
 
   // --- out-of-flow placement
   position: number = POS_STATIC;

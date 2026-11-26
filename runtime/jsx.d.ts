@@ -49,6 +49,10 @@ interface StyleProps {
   bold?: boolean;
   /** Clip children to this box. Implied by <scroll>. */
   clip?: boolean;
+  /** On a <scroll>: open at the end and keep the end in view as content is
+   *  added or the view changes size, until the user scrolls away from it;
+   *  scrolling back to the end resumes. For a log or a chat's messages. */
+  followEnd?: boolean;
 
   /** Take the element out of its parent's row or column and position it against
    *  the parent's padding box instead. */

@@ -51,6 +51,10 @@ echo "textarea"
 bash tests/textarea.sh || status=1
 
 echo
+echo "follow"
+bash tests/follow.sh || status=1
+
+echo
 echo "heap"
 ./tests/heap.sh || status=1
 
