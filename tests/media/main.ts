@@ -5,7 +5,10 @@
 // process down, and closing gives everything back. Under MULLION_MEDIA_TEST,
 // so no sound card is needed. Frame captures go to the same directory for the
 // script to check the colours.
-import { init, quit, windowCreate, windowDestroy, clear, capture, nowMs, pumpEvents } from "../../runtime/native.js";
+import {
+  init, quit, windowCreate, windowDestroy, clear, capture, nowMs, pumpEvents,
+  imageClose, imageCount, imageDraw, imageHeight, imageWidth, mediaPreview, mediaStill
+} from "../../runtime/native.js";
 import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
   mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
@@ -201,7 +204,34 @@ ok("a probed video learns the streams",
 ok("a probed video decodes no picture",
    mediaWidth(probedClip) === 0 && mediaFrames(probedClip) === 0,
    String(mediaWidth(probedClip)) + " " + String(mediaFrames(probedClip)));
+ok("a probed video has no still", mediaStill(probedClip, 32) < 0, String(mediaStill(probedClip, 32)));
 mediaClose(probedClip);
+
+// A preview shows the opening frame without sound; a still of it is an image
+// of its own, scaled down, that outlives the player.
+const imagesBefore = imageCount();
+const previewed = mediaPreview(win, at("clip.mp4"));
+ok("a preview opens", previewed > 0, String(previewed));
+ok("no still before the first frame", mediaStill(previewed, 32) < 0, "");
+ok("a preview shows its opening frame",
+   until(previewed, () => mediaFrames(previewed) > 0, 5000), mediaError(previewed));
+ok("a still smaller than 16 is refused", mediaStill(previewed, 8) === ERR_ARG, "");
+const still = mediaStill(previewed, 32);
+ok("a still is taken", still > 0, String(still));
+ok("the still is scaled to the side asked for, in proportion",
+   imageWidth(still) === 32 && imageHeight(still) === 24,
+   String(imageWidth(still)) + "x" + String(imageHeight(still)));
+const fullStill = mediaStill(previewed, 4096);
+ok("a still is never scaled up", imageWidth(fullStill) === 64 && imageHeight(fullStill) === 48,
+   String(imageWidth(fullStill)) + "x" + String(imageHeight(fullStill)));
+imageClose(fullStill);
+mediaClose(previewed);
+clear(win, 0, 0, 0);
+ok("the still outlives its player", imageWidth(still) === 32, "");
+imageDraw(win, still, 0, 0, 64, 48, 0, 0, 0, 0, 255);
+capture(win, at("still.bmp"));
+imageClose(still);
+ok("closed stills leave no image behind", imageCount() === imagesBefore, String(imageCount()));
 
 const mp3 = mediaOpen(win, at("tone.mp3"));
 ok("mp3 loads", until(mp3, () => mediaState(mp3) === MEDIA_PAUSED, 5000), mediaError(mp3));

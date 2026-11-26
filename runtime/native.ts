@@ -83,6 +83,8 @@ declare function muImageCount(): number;
 
 declare function muMediaOpen(win: number, path: string): number;
 declare function muMediaProbe(win: number, path: string): number;
+declare function muMediaPreview(win: number, path: string): number;
+declare function muMediaStill(m: number, maxSide: number): number;
 declare function muMediaPoll(m: number): number;
 declare function muMediaState(m: number): number;
 declare function muMediaPlay(m: number): number;
@@ -367,6 +369,11 @@ export function mediaOpen(win: number, path: string): number { return muMediaOpe
 /** Open a file only to measure it: length and waveform, with no sound device
  *  and no picture. The handle is otherwise a player's. */
 export function mediaProbe(win: number, path: string): number { return muMediaProbe(win, path); }
+/** Opens with a picture but no sound; the handle or a negative MU_ERR_* code. */
+export function mediaPreview(win: number, path: string): number { return muMediaPreview(win, path); }
+/** A new image of the frame showing, at most `maxSide` on its longer side;
+ *  negative before the first frame. The caller closes it. */
+export function mediaStill(m: number, maxSide: number): number { return muMediaStill(m, maxSide); }
 /** Serve the player's pending work: stream info, frames, the end, a failure.
  *  Returns whether anything visible changed. */
 export function mediaPoll(m: number): boolean { return check(muMediaPoll(m), "media poll") !== 0; }

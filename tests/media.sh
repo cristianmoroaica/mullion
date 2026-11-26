@@ -55,6 +55,7 @@ echo
 echo "media: frames"
 check "the frame at 1.5 s is blue" "$(hue "$dir/at1500.bmp" 32 24)" "b"
 check "the frame at 0.5 s is red" "$(hue "$dir/at500.bmp" 32 24)" "r"
+check "a still of the opening frame is red" "$(hue "$dir/still.bmp" 32 24)" "r"
 
 echo
 echo "media: player app"

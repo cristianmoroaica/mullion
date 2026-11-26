@@ -12,8 +12,8 @@
 import {
   MEDIA_ENDED, MEDIA_FAILED, MEDIA_LOADING, MEDIA_PAUSED, MEDIA_PLAYING,
   errorName, mediaClose, mediaDurationMs, mediaError, mediaHeight, mediaOpen, mediaPause,
-  mediaPlay, mediaPoll, mediaProbe, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
-  mediaState, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
+  mediaPlay, mediaPoll, mediaPreview, mediaProbe, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaFrames, mediaState, mediaStill, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
   mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "./native.js";
 
@@ -40,6 +40,9 @@ export class Player {
   /** Called once, when the streams are known and `duration()` and the size
    *  are meaningful. */
   onReady: () => void = () => {};
+  /** Called once, when the first frame of a picture has been drawn. Never
+   *  called for audio. */
+  onFrame: () => void = () => {};
   /** Called each time playback reaches the end. */
   onEnded: () => void = () => {};
   /** Called once if the file cannot be played, with the reason. */
@@ -60,8 +63,11 @@ export class Player {
   waveFailure: string = "";
   failure: string = "";
   closed: boolean = false;
-  /** Opened by `probe`: measured, never heard or shown. */
+  /** Opened by `probe` or `preview`: never heard. */
   silent: boolean = false;
+  /** Opened by `preview`: silent, but with its picture. */
+  picture: boolean = false;
+  sawFrame: boolean = false;
 
   constructor(path: string) { this.path = path; }
 
@@ -90,6 +96,13 @@ export class Player {
   width(): number { return this.handle > 0 ? mediaWidth(this.handle) : 0; }
   height(): number { return this.handle > 0 ? mediaHeight(this.handle) : 0; }
   hasVideo(): boolean { return this.width() > 0; }
+  /** The frame showing, as a native image handle no larger than `maxSide` on
+   *  its longer side; negative before the first frame. The image is the
+   *  caller's and outlives the player: hand it to `keepImage` (elements) to
+   *  show it with `<image>`. */
+  still(maxSide: number): number {
+    return this.handle > 0 ? mediaStill(this.handle, maxSide) : -1;
+  }
   /** A seek is still landing: `currentTime()` already reads the target while
    *  the picture may still show where playback was. */
   seeking(): boolean { return this.handle > 0 && mediaSeeking(this.handle); }
@@ -171,7 +184,8 @@ export function useMediaWindow(win: number): void {
 }
 
 function tryOpen(p: Player): void {
-  const h = p.silent ? mediaProbe(mediaWindow, p.path) : mediaOpen(mediaWindow, p.path);
+  const h = p.picture ? mediaPreview(mediaWindow, p.path) :
+    p.silent ? mediaProbe(mediaWindow, p.path) : mediaOpen(mediaWindow, p.path);
   if (h > 0) {
     p.handle = h;
     if (p.wantedRate !== 1) mediaSetRate(h, Math.round(p.wantedRate * 1000));
@@ -208,6 +222,18 @@ export function probe(path: string): Player {
   return p;
 }
 
+/** Open `path` only to look at it: paused on its opening frame, with no
+ *  sound decoded and nothing reaching the sound device. `onFrame` says when
+ *  `still()` can be taken; dispose the player after that. */
+export function preview(path: string): Player {
+  const p = new Player(path);
+  p.silent = true;
+  p.picture = true;
+  players.push(p);
+  if (mediaWindow > 0) tryOpen(p);
+  return p;
+}
+
 /** Live players, for the app's own bookkeeping and for leak checks. */
 export function count(): number { return players.length; }
 
@@ -235,6 +261,15 @@ export function tick(): boolean {
       if (was === LOADING && (s === PAUSED || s === PLAYING || s === ENDED) && ready !== null) ready();
       if (s === ENDED && ended !== null) ended();
       if (s === FAILED && failed !== null) failed(p.error());
+    }
+    if (!p.sawFrame && p.handle > 0 && mediaFrames(p.handle) > 0) {
+      p.sawFrame = true;
+      redraw = true;
+      const frame = p.onFrame;
+      if (frame !== null) frame();
+      // The callback may have disposed the player, which removes it from the
+      // list: the one now at this index has not been served yet.
+      if (p.closed) { i--; continue; }
     }
     const waveState = p.waveformState();
     if (waveState !== p.lastWaveState) {

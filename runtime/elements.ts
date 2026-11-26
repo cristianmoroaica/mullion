@@ -12,7 +12,7 @@ import {
   POS_ABSOLUTE, POS_STATIC,
   Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT, Tree
 } from "./dom.js";
-import { errorName, imageTry, imageHeight, imageWidth } from "./native.js";
+import { errorName, imageClose, imageTry, imageHeight, imageWidth } from "./native.js";
 import { Player } from "./media.js";
 
 let current: Tree = new Tree();
@@ -166,6 +166,29 @@ export function flushImageErrors(): boolean {
   const batch = imgErrors.splice(0, imgErrors.length);
   for (let i = 0; i < batch.length; i++) batch[i]!.fn(batch[i]!.reason);
   return true;
+}
+
+/** Show a native image the app already holds, such as a player's `still()`,
+ *  wherever `<image src={name}>` names it. The cache owns the image from here
+ *  on; a second image under the same name replaces and closes the first. */
+export function keepImage(name: string, handle: number): void {
+  if (handle <= 0 || name.length === 0) return;
+  const w = imageWidth(handle);
+  const h = imageHeight(handle);
+  for (let i = 0; i < imgPaths.length; i++) {
+    if (imgPaths[i] !== name) continue;
+    if (imgHandles[i]! > 0) imageClose(imgHandles[i]!);
+    imgHandles[i] = handle;
+    imgW[i] = w;
+    imgH[i] = h;
+    imgErr[i] = "";
+    return;
+  }
+  imgPaths.push(name);
+  imgHandles.push(handle);
+  imgW.push(w);
+  imgH.push(h);
+  imgErr.push("");
 }
 
 /** The window images are uploaded to. Textures belong to a renderer, so a

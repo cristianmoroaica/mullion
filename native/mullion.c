@@ -1643,7 +1643,9 @@ static void media_release(MuMedia *m) {
 // `mu_media_play` begins, and a play requested before the streams are known
 // starts as soon as they are. The demuxer's read-ahead is capped so a long
 // file never grows the process with it.
-static int media_open_with(int win, const uint8_t *path, size_t len, int probe) {
+// `quiet`: 0 a player; 1 measured only, no sound device and no picture; 2 no
+// sound device but a picture, for taking a still.
+static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) {
   MuWin *ws = win_of(win);
   if (!ws) return MU_ERR_HANDLE;
   if (!g_media_event) return MU_ERR_INIT;
@@ -1685,8 +1687,9 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int probe) 
   mpv_set_option_string(h, "cover-art-auto", "no");
   mpv_set_option_string(h, "demuxer-max-bytes", "33554432");
   mpv_set_option_string(h, "demuxer-max-back-bytes", "8388608");
-  if (probe || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
-  if (probe) mpv_set_option_string(h, "vid", "no");
+  if (quiet || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
+  if (quiet == 1) mpv_set_option_string(h, "vid", "no");
+  if (quiet == 2) mpv_set_option_string(h, "aid", "no");
   mpv_request_log_messages(h, "no");
   if (mpv_initialize(h) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
 
@@ -1723,6 +1726,51 @@ int mu_media_open(int win, const uint8_t *path, size_t len) {
 // desktop's mixer for each one. Everything else is a player's.
 int mu_media_probe(int win, const uint8_t *path, size_t len) {
   return media_open_with(win, path, len, 1);
+}
+
+// Open a file only to look at it: the picture is decoded and the opening
+// frame shown, paused, but no sound is decoded and nothing reaches the sound
+// device. For taking a still with mu_media_still.
+int mu_media_preview(int win, const uint8_t *path, size_t len) {
+  return media_open_with(win, path, len, 2);
+}
+
+// The frame the player is showing, as a new image no larger than `max_side`
+// on its longer side. The image is the caller's: it outlives the player and
+// is closed like any other. Larger frames are averaged down, so a still of a
+// phone video costs a thumbnail's memory, not a frame's.
+int mu_media_still(int media, int max_side) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  MuWin *ws = win_of(m->win);
+  if (!ws) return MU_ERR_HANDLE;
+  if (max_side < 16 || max_side > MU_IMAGE_MAX_SIDE) return MU_ERR_ARG;
+  if (!m->buf || m->frames == 0 || m->w <= 0 || m->h_px <= 0) return MU_ERR_ARG;
+  int sw = m->w, sh = m->h_px;
+  int w = sw, h = sh;
+  if (w >= h && w > max_side) { h = (int)((int64_t)h * max_side / w); w = max_side; }
+  else if (h > w && h > max_side) { w = (int)((int64_t)w * max_side / h); h = max_side; }
+  if (w < 1) w = 1;
+  if (h < 1) h = 1;
+  unsigned char *px = (unsigned char *)malloc((size_t)w * (size_t)h * 4u);
+  if (!px) return MU_ERR_PLATFORM;
+  for (int y = 0; y < h; y++) {
+    int y0 = (int)((int64_t)y * sh / h), y1 = (int)((int64_t)(y + 1) * sh / h);
+    if (y1 <= y0) y1 = y0 + 1;
+    for (int x = 0; x < w; x++) {
+      int x0 = (int)((int64_t)x * sw / w), x1 = (int)((int64_t)(x + 1) * sw / w);
+      if (x1 <= x0) x1 = x0 + 1;
+      uint32_t r = 0, g = 0, b = 0, n = 0;
+      for (int yy = y0; yy < y1; yy++) {
+        const unsigned char *row = m->buf + (size_t)yy * m->stride + (size_t)x0 * 4u;
+        for (int xx = x0; xx < x1; xx++, row += 4) { r += row[0]; g += row[1]; b += row[2]; n++; }
+      }
+      unsigned char *out = px + ((size_t)y * (size_t)w + (size_t)x) * 4u;
+      out[0] = (unsigned char)(r / n); out[1] = (unsigned char)(g / n);
+      out[2] = (unsigned char)(b / n); out[3] = 255;
+    }
+  }
+  return image_adopt(ws, m->win, px, w, h);   // frees px either way
 }
 
 int mu_media_poll(int media) {
