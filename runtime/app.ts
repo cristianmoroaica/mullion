@@ -19,6 +19,7 @@ import {
   mouseDown,
   mouseMove,
   mouseUp,
+  contextPress,
   textInput as dispatchTextInput,
   wheel
 } from "./events.js";
@@ -36,7 +37,8 @@ import {
   disposeAll as trayDisposeAll,
 } from "./tray.js";
 import { busy as recordingBusy, tick as recordingTick } from "./recording.js";
-import { layout, wrapStats } from "./layout.js";
+import { layout, lineLeft, trimEnd, wrapStats } from "./layout.js";
+import { lineHeight as fontLineHeight, width as textWidth } from "./fonts.js";
 import {
   EV_DROP_BEGIN,
   EV_DROP_COMPLETE,
@@ -298,6 +300,37 @@ export function scrollToEnd(key: string): void {
   invalidateAll();
 }
 
+/** Children to bring into view, as [scroll key, child key] pairs. */
+const pendingReveal: string[][] = [];
+
+/** Scroll the <scroll> with key `scrollKey` so the keyed node inside it sits
+ *  in the middle of the view, as far as the content allows. A child not in
+ *  the tree yet (still loading) is looked for at every render until it is;
+ *  a later call for the same view replaces an earlier one. */
+export function scrollToKey(scrollKey: string, childKey: string): void {
+  for (let i = pendingReveal.length - 1; i >= 0; i--) {
+    if (pendingReveal[i]![0] === scrollKey) pendingReveal.splice(i, 1);
+  }
+  pendingReveal.push([scrollKey, childKey]);
+  invalidateAll();
+}
+
+/** Applies a pending reveal once layout has placed the child. */
+function revealPending(t: Tree): void {
+  for (let i = pendingReveal.length - 1; i >= 0; i--) {
+    const view = findByKey(t, pendingReveal[i]![0]!);
+    const child = findByKey(t, pendingReveal[i]![1]!);
+    if (view < 0 || child < 0) continue;
+    const v = t.node(view);
+    if (v.tag !== TAG_SCROLL) continue;
+    const c = t.node(child);
+    const inner = v.h - v.style.padTop - v.style.padBottom;
+    const offset = c.y - (v.y + v.style.padTop) - (inner - c.h) / 2;
+    v.scrollY = Math.max(0, Math.min(Math.floor(offset), v.contentH - inner));
+    pendingReveal.splice(i, 1);
+  }
+}
+
 /** Repaint on the next turn. Kept for single-window apps, where "the window"
  *  is unambiguous; multi-window apps mark the window they changed. */
 export function invalidate(): void { invalidateAll(); }
@@ -345,6 +378,7 @@ function buildTree(w: Win): Tree {
   const layoutStarted = ticks();
   frameRenderMs += layoutStarted - renderStarted;
   layout(w.tree, w.width, w.height, previous);
+  if (pendingReveal.length > 0) revealPending(w.tree);
   frameLayoutMs += ticks() - layoutStarted;
   return previous;
 }
@@ -389,25 +423,40 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
 /** A drive verb's point, x then y: "x,y", or "@key" for the centre of the
  *  keyed node where it is on screen now, so a test survives the layout
  *  moving around it. */
+/** "@key" is the middle of the keyed node; "@key$" the last character of
+ *  its text, for a link at the end of a sentence. */
+function driveKey(arg: string): string {
+  return arg.charAt(arg.length - 1) === "$" ? arg.substring(1, arg.length - 1) : arg.substring(1);
+}
+
 function drivePointX(t: Tree, arg: string, verb: string): number {
   if (arg.charAt(0) !== "@") return parseInt(arg.substring(0, arg.indexOf(",")), 10);
-  const id = findByKey(t, arg.substring(1));
+  const id = findByKey(t, driveKey(arg));
   if (id < 0) {
-    throw new Error("mullion: drive " + verb + " found no node with key '" + arg.substring(1) + "'");
+    throw new Error("mullion: drive " + verb + " found no node with key '" + driveKey(arg) + "'");
   }
   const node = t.node(id);
+  if (arg.charAt(arg.length - 1) === "$" && node.lines.length > 0) {
+    const last = node.lines.length - 1;
+    const s = node.style;
+    return Math.floor(lineLeft(node, last) + textWidth(s.fontSize, s.bold, trimEnd(node.lines[last]!)) - 3);
+  }
   return Math.floor(node.x + node.w / 2);
 }
 
 function drivePointY(t: Tree, arg: string): number {
   if (arg.charAt(0) !== "@") return parseInt(arg.substring(arg.indexOf(",") + 1), 10);
-  const node = t.node(findByKey(t, arg.substring(1)));
+  const node = t.node(findByKey(t, driveKey(arg)));
   let scrolled = 0;
   let up = node.parent;
   while (up >= 0) {
     const parent = t.node(up);
     if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
     up = parent.parent;
+  }
+  if (arg.charAt(arg.length - 1) === "$" && node.lines.length > 0) {
+    const lh = fontLineHeight(node.style.fontSize, node.style.bold);
+    return Math.floor(node.y + node.style.padTop + (node.lines.length - 0.5) * lh - scrolled);
   }
   return Math.floor(node.y + node.h / 2 - scrolled);
 }
@@ -474,8 +523,12 @@ export function runLoop(): void {
         w.needsRedraw = true;
         return;
       }
-      if (type === EV_MOUSE_DOWN) { mouseDown(t, io, out, b, c); }
-      else if (type === EV_MOUSE_UP) { mouseUp(t, io, out, b, c); }
+      // dd is the button: 1 primary, 2 middle, 3 secondary.
+      if (type === EV_MOUSE_DOWN) {
+        if (dd === 3) contextPress(t, io, out, b, c);
+        else if (dd === 1) mouseDown(t, io, out, b, c);
+      }
+      else if (type === EV_MOUSE_UP) { if (dd === 1) mouseUp(t, io, out, b, c); }
       else if (type === EV_MOUSE_MOVE) { mouseMove(t, io, out, b, c); }
       else if (type === EV_WHEEL) { wheel(t, io, out, c); }
       else if (type === EV_KEY_DOWN) { keyDown(t, io, out, b, c); }
@@ -520,6 +573,12 @@ export function runLoop(): void {
         mouseMove(t, io, out, x, y);
         mouseDown(t, io, out, x, y);
         mouseUp(t, io, out, x, y);
+      } else if (verb === "rclick") {
+        // "rclick:x,y" or "rclick:@key": the secondary button.
+        const x = drivePointX(t, arg, "rclick");
+        const y = drivePointY(t, arg);
+        mouseMove(t, io, out, x, y);
+        contextPress(t, io, out, x, y);
       } else if (verb === "type") {
         dispatchTextInput(t, io, out, arg);
       } else if (verb === "burst") {

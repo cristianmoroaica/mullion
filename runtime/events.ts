@@ -7,7 +7,7 @@
 import { DIR_ROW, Node, TAG_INPUT, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
 import { CURSOR_DEFAULT, CURSOR_POINTER, clipboardGet, clipboardSet, setCursor } from "./native.js";
 import { lineHeight, width } from "./fonts.js";
-import { fieldRows } from "./layout.js";
+import { fieldRows, lineLeft, trimEnd } from "./layout.js";
 
 export class Input {
   mouseX: number = 0;
@@ -15,6 +15,9 @@ export class Input {
   hoverKey: string = "";
   focusKey: string = "";
   pressedKey: string = "";
+  /** The span of a rich text that was pressed, or -1: it is clicked when the
+   *  release lands on it too. */
+  pressedSpan: number = -1;
 
   // --- text selection, in UTF-16 offsets into the focused node's value.
   /** Where the caret sits. */
@@ -118,7 +121,7 @@ function focusableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
     const node = t.node(cur);
-    if (node.onClick >= 0 || node.onInput >= 0) return cur;
+    if (node.onClick >= 0 || node.onInput >= 0 || node.selectable) return cur;
     if (node.tag === TAG_POPOVER) return -1;
     cur = node.parent;
   }
@@ -268,7 +271,7 @@ function fieldOffsetAt(node: Node, line: number, x: number): number {
   const s = node.style;
   const text = node.lines[line]!;
   const start = node.lineStarts[line]!;
-  const left = node.x + s.padLeft;
+  const left = lineLeft(node, line);
   if (x <= left) return start;
   let best = 0;
   let bestDist = Math.abs(x - left);
@@ -284,6 +287,7 @@ function fieldOffsetAt(node: Node, line: number, x: number): number {
  *  field answers by line; everything else has only `caretFromX`. */
 function caretFromPoint(t: Tree, io: Input, id: number, x: number, y: number): number {
   const node = t.node(id);
+  if (node.tag === TAG_TEXT && node.rich) return textOffsetAt(t, node, x, y);
   if (node.tag !== TAG_INPUT) return caretFromX(node, x);
   if (node.value.length === 0 || node.lines.length === 0) return 0;
   const s = node.style;
@@ -321,6 +325,63 @@ function fieldLineMove(node: Node, caret: number, down: boolean): number {
   return fieldOffsetAt(node, down ? line + 1 : line - 1, x);
 }
 
+/** How far the views around `n` are scrolled, which moves it up the window. */
+function scrolledAbove(t: Tree, n: Node): number {
+  let scrolled = 0;
+  let up = n.parent;
+  while (up >= 0) {
+    const parent = t.node(up);
+    if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
+    up = parent.parent;
+  }
+  return scrolled;
+}
+
+/** The offset in a rich text nearest the point: its line by height, then the
+ *  nearest gap between characters on it, never past the line's last
+ *  character. */
+export function textOffsetAt(t: Tree, node: Node, x: number, y: number): number {
+  if (node.lines.length === 0) return 0;
+  const s = node.style;
+  const lh = lineHeight(s.fontSize, s.bold);
+  const top = node.y - scrolledAbove(t, node) + s.padTop;
+  let line = Math.floor((y - top) / lh);
+  if (line < 0) return 0;
+  if (line > node.lines.length - 1) return node.text.length;
+  const text = trimEnd(node.lines[line]!);
+  const left = lineLeft(node, line);
+  let best = 0;
+  let bestDist = Math.abs(x - left);
+  for (let i = 1; i <= text.length; i++) {
+    const d = Math.abs(x - (left + width(s.fontSize, s.bold, text.substring(0, i))));
+    if (d < bestDist) { bestDist = d; best = i; }
+  }
+  return node.lineStarts[line]! + best;
+}
+
+/** The clickable span of a rich text under the point, or -1. Only a point on
+ *  the characters themselves counts, not the room beside a short line. */
+function spanUnder(t: Tree, node: Node, x: number, y: number): number {
+  if (node.tag !== TAG_TEXT || !node.rich || node.onSpanClick < 0 || node.lines.length === 0) return -1;
+  const s = node.style;
+  const lh = lineHeight(s.fontSize, s.bold);
+  const line = Math.floor((y - (node.y - scrolledAbove(t, node) + s.padTop)) / lh);
+  if (line < 0 || line > node.lines.length - 1) return -1;
+  const text = trimEnd(node.lines[line]!);
+  const left = lineLeft(node, line);
+  if (x < left || x > left + width(s.fontSize, s.bold, text)) return -1;
+  // The character under the point, not the gap nearest it.
+  let offset = node.lineStarts[line]!;
+  for (let i = 1; i <= text.length; i++) {
+    if (left + width(s.fontSize, s.bold, text.substring(0, i)) > x) { offset += i - 1; break; }
+  }
+  for (let k = 0; k < node.spans.length; k++) {
+    const sp = node.spans[k]!;
+    if (sp.clickable && sp.start <= offset && offset < sp.end) return k;
+  }
+  return -1;
+}
+
 /** True for nodes whose text the user can select: fields and plain labels. */
 function selectable(t: Tree, id: number): boolean {
   const n = t.node(id);
@@ -341,7 +402,9 @@ export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
   const focusTarget = hit >= 0 ? focusableAncestor(t, hit) : -1;
   if (focusTarget < 0) {
     if (io.focusKey.length > 0) { io.focusKey = ""; out.redraw = true; }
-    io.pressedKey = "";
+    // A link in a text that cannot be selected is still pressed.
+    io.pressedSpan = hit >= 0 ? spanUnder(t, t.node(hit), x, y) : -1;
+    io.pressedKey = io.pressedSpan >= 0 ? t.node(hit).key : "";
     return;
   }
   io.focusKey = t.node(focusTarget).key;
@@ -361,12 +424,46 @@ export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
   // Press tracking is separate: only click targets can be "held".
   const clickTarget = clickableAncestor(t, hit);
   io.pressedKey = clickTarget >= 0 ? t.node(clickTarget).key : "";
+  // A span of a text takes the press from any box around the text.
+  io.pressedSpan = hit >= 0 ? spanUnder(t, t.node(hit), x, y) : -1;
+  if (io.pressedSpan >= 0) io.pressedKey = t.node(hit).key;
   out.redraw = true;
 }
 
-export function mouseUp(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
-  if (t.root < 0 || io.pressedKey.length === 0) { io.pressedKey = ""; return; }
+/** The secondary button: the nearest node under the point that answers it
+ *  gets it. Like any press it first closes popovers it lands outside of. */
+export function contextPress(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
+  if (t.root < 0) return;
   const hit = hitTop(t, x, y);
+  if (popoverAncestor(t, hit) < 0 && dismissPopovers(t, out)) return;
+  io.pressedKey = "";
+  io.pressedSpan = -1;
+  io.selecting = false;
+  let cur = hit;
+  while (cur >= 0) {
+    const h = t.node(cur).onContext;
+    if (h >= 0) { t.contextHandlers[h]!(); out.redraw = true; return; }
+    if (t.node(cur).tag === TAG_POPOVER) return;
+    cur = t.node(cur).parent;
+  }
+}
+
+export function mouseUp(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
+  if (t.root < 0 || io.pressedKey.length === 0) { io.pressedKey = ""; io.selecting = false; return; }
+  const hit = hitTop(t, x, y);
+  if (io.pressedSpan >= 0) {
+    // A drag that selected text is not a click on the link it started on.
+    const span = io.pressedSpan;
+    io.pressedSpan = -1;
+    io.pressedKey = "";
+    const dragged = io.selecting && hasSelection(io);
+    io.selecting = false;
+    if (hit >= 0 && !dragged && spanUnder(t, t.node(hit), x, y) === span) {
+      t.spanHandlers[t.node(hit).onSpanClick]!(span);
+    }
+    out.redraw = true;
+    return;
+  }
   const target = hit >= 0 ? clickableAncestor(t, hit) : -1;
   // A click only fires if press and release land on the same control, which is
   // what every desktop toolkit does and what users expect when they drag off.
@@ -393,7 +490,9 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
   }
   const hit = hitTop(t, x, y);
   const target = hit >= 0 ? clickableAncestor(t, hit) : -1;
-  const key = target >= 0 ? t.node(target).key : "";
+  let key = target >= 0 ? t.node(target).key : "";
+  const span = hit >= 0 ? spanUnder(t, t.node(hit), x, y) : -1;
+  if (span >= 0) key = t.node(hit).key + "#" + String(span);
   if (key !== io.hoverKey) {
     io.hoverKey = key;
     setCursor(key.length > 0 ? CURSOR_POINTER : CURSOR_DEFAULT);
@@ -597,7 +696,7 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
   const editable = node.onInput >= 0;
   const shift = (mods & MOD_SHIFT) !== 0;
   const ctrl = (mods & MOD_CTRL) !== 0;
-  const v = node.value;
+  const v = caretText(node);
   clampCaret(io, v.length);
 
   // Selection and clipboard work on any focused node with text, not only

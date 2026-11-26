@@ -134,6 +134,20 @@ export class Style {
   fit: number = FIT_CONTAIN;
 }
 
+/** A stretch of a text painted in its own colours: a link, an @mention.
+ *  `start` and `end` are UTF-16 offsets into the text, `end` exclusive.
+ *  `color` and `background` are "#rrggbb" (or "#rrggbbaa"); an empty
+ *  `background` paints none. A `clickable` span takes the pointer cursor and
+ *  is what the text's `onSpanClick` reports. */
+export type TextSpan = {
+  start: number;
+  end: number;
+  color: string;
+  background: string;
+  underline: boolean;
+  clickable: boolean;
+};
+
 export class Node {
   tag: number;
   /** Stable identity across re-renders; drives reconciliation and focus. */
@@ -169,6 +183,18 @@ export class Node {
   measuredH: number = -1;
 
   onClick: number = -1;      // index into Tree.clickHandlers, -1 for none
+  /** For a text: wrapped keeping every character, with `lineStarts`, so a
+   *  selection, a span and a click can be placed on its lines. Set when it
+   *  can be selected or has spans. */
+  rich: boolean = false;
+  /** A text whose characters the pointer can select and Ctrl+C copy. */
+  selectable: boolean = false;
+  spans: TextSpan[] = [];
+  /** The spans' colours, parsed once when the node is built. */
+  spanColors: Color[] = [];
+  spanBackgrounds: Color[] = [];
+  onSpanClick: number = -1;  // index into Tree.spanHandlers
+  onContext: number = -1;    // index into Tree.contextHandlers (secondary button)
   onInput: number = -1;      // index into Tree.inputHandlers
   onSubmit: number = -1;     // index into Tree.submitHandlers (Return in a field)
   focusable: boolean = false;
@@ -205,6 +231,8 @@ export class Tree {
   inputHandlers: ((value: string) => void)[] = [];
   dismissHandlers: (() => void)[] = [];
   submitHandlers: (() => void)[] = [];
+  spanHandlers: ((index: number) => void)[] = [];
+  contextHandlers: (() => void)[] = [];
   root: number = -1;
 
   create(tag: number, style: Style): number {
@@ -241,6 +269,16 @@ export class Tree {
     this.node(id).onSubmit = this.submitHandlers.length - 1;
   }
 
+  onSpanClick(id: number, fn: (index: number) => void): void {
+    this.spanHandlers.push(fn);
+    this.node(id).onSpanClick = this.spanHandlers.length - 1;
+  }
+
+  onContext(id: number, fn: () => void): void {
+    this.contextHandlers.push(fn);
+    this.node(id).onContext = this.contextHandlers.length - 1;
+  }
+
   onDismiss(id: number, fn: () => void): void {
     this.dismissHandlers.push(fn);
     this.node(id).onDismiss = this.dismissHandlers.length - 1;
@@ -254,6 +292,8 @@ export class Tree {
     this.inputHandlers = [];
     this.dismissHandlers = [];
     this.submitHandlers = [];
+    this.spanHandlers = [];
+    this.contextHandlers = [];
     this.root = -1;
   }
 }

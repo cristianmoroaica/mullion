@@ -15,12 +15,13 @@ import {
   TAG_SCROLL,
   TAG_TEXT,
   TAG_VIDEO,
+  Node,
   Tree
 } from "./dom.js";
 import {
   caretText, fieldFirstLine, fieldLineOf, hasSelection, input, selEnd, selStart
 } from "./events.js";
-import { fieldRows } from "./layout.js";
+import { fieldRows, lineLeft, trimEnd } from "./layout.js";
 import { get, lineHeight, width } from "./fonts.js";
 import {
   clear,
@@ -187,6 +188,8 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       }
       ty += lh;
     }
+  } else if (node.tag === TAG_TEXT && node.rich) {
+    paintRichText(win, node, x, y, a);
   } else if (node.tag === TAG_TEXT || node.tag === TAG_BUTTON) {
     const font = get(s.fontSize, s.bold);
     const lh = lineHeight(s.fontSize, s.bold);
@@ -278,4 +281,63 @@ export function paint(t: Tree, win: number, w: number, h: number, bg: Color, swa
   }
   clipClear(win);
   if (swap) present(win);
+}
+
+/** A text with spans and a selection: per line, the spans' backgrounds, then
+ *  the selection, then the characters in runs of one colour. */
+function paintRichText(win: number, node: Node, x: number, y: number, a: number): void {
+  const s = node.style;
+  const fade = (v: number): number => Math.round(v * a);
+  const font = get(s.fontSize, s.bold);
+  const lh = lineHeight(s.fontSize, s.bold);
+  let ty = y + s.padTop;
+  const selected = node.key.length > 0 && node.key === input.focusKey && hasSelection(input);
+  const selA = selected ? selStart(input) : 0;
+  const selB = selected ? selEnd(input) : 0;
+  const spans = node.spans;
+  for (let i = 0; i < node.lines.length; i++) {
+    const line = node.lines[i]!;
+    const ls = node.lineStarts[i]!;
+    const le = ls + trimEnd(line).length;
+    const left = lineLeft(node, i);
+    const at = (offset: number): number => left + width(s.fontSize, s.bold, line.substring(0, offset - ls));
+
+    for (let k = 0; k < spans.length; k++) {
+      const bg = node.spanBackgrounds[k]!;
+      if (bg.a === 0) continue;
+      const p = spans[k]!.start > ls ? spans[k]!.start : ls;
+      const q = spans[k]!.end < le ? spans[k]!.end : le;
+      if (q <= p) continue;
+      const bx = at(p) - 2;
+      fillRoundRect(win, bx, ty, at(q) + 2 - bx, lh, 4, bg.r, bg.g, bg.b, fade(bg.a));
+    }
+    if (selected) {
+      const p = selA > ls ? selA : ls;
+      // A selection running on to the next line takes the hanging space too.
+      const end = selB > le && i < node.lines.length - 1 ? ls + line.length : le;
+      const q = selB < end ? selB : end;
+      if (q > p) fillRect(win, at(p), ty, at(q) - at(p), lh, 70, 110, 220, fade(110));
+    }
+
+    // Runs of one colour, cut wherever a span starts or ends on this line.
+    let p = ls;
+    while (p < le) {
+      let q = le;
+      let span = -1;
+      for (let k = 0; k < spans.length; k++) {
+        const sp = spans[k]!;
+        if (sp.start <= p && sp.end > p) span = k;
+        if (sp.start > p && sp.start < q) q = sp.start;
+        if (sp.end > p && sp.end < q) q = sp.end;
+      }
+      const c = span >= 0 ? node.spanColors[span]! : s.color;
+      const tx = at(p);
+      drawText(win, font, tx, ty, line.substring(p - ls, q - ls), c.r, c.g, c.b, fade(c.a));
+      if (span >= 0 && spans[span]!.underline) {
+        fillRect(win, tx, ty + lh - 2, at(q) - tx, 1, c.r, c.g, c.b, fade(c.a));
+      }
+      p = q;
+    }
+    ty += lh;
+  }
 }

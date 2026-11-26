@@ -5,6 +5,7 @@
 
 import {
   ALIGN_CENTER,
+  ALIGN_START,
   POS_ABSOLUTE,
   TAG_IMAGE,
   TAG_VIDEO,
@@ -192,6 +193,8 @@ function measureField(n: Node, innerAvailW: number): void {
 // layout it becomes the previous one and the older is dropped, so what the
 // window still shows is kept and what it no longer shows ages out.
 class Wrapped {
+  /** Where each line starts in the text; filled only for a rich text. */
+  starts: number[] = [];
   constructor(public lines: string[], public width: number, public height: number) {}
 }
 const WRAP_CACHE = 8192;
@@ -223,6 +226,49 @@ function wrapped(text: string, size: number, bold: boolean, maxW: number): Wrapp
   }
   wrapsNow.set(key, found);
   return found;
+}
+
+/** A rich text's wrap: every character kept, each line's start beside it.
+ *  Cached like `wrapped`, under its own keys. A space a line breaks at hangs
+ *  on the end of that line, so widths are of the line without it. */
+function wrappedKeeping(text: string, size: number, bold: boolean, maxW: number): Wrapped {
+  const key = fontKey(size, bold) + String(maxW) + "\u0002" + text;
+  const now = wrapsNow.get(key);
+  if (now !== undefined) return now;
+  let found = wrapsBefore.get(key);
+  if (found === undefined) {
+    const starts: number[] = [];
+    const lines = text.length === 0 ? [] : wrapField(text, size, bold, maxW, starts);
+    let widest = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const w = width(size, bold, trimEnd(lines[i]!));
+      if (w > widest) widest = w;
+    }
+    found = new Wrapped(lines, widest, lineHeight(size, bold) * (lines.length === 0 ? 1 : lines.length));
+    found.starts = starts;
+  }
+  wrapsNow.set(key, found);
+  return found;
+}
+
+/** `line` without the spaces a wrap left hanging on its end. */
+export function trimEnd(line: string): string {
+  let end = line.length;
+  while (end > 0 && line.charAt(end - 1) === " ") end--;
+  return end === line.length ? line : line.substring(0, end);
+}
+
+/** Where line `i` of a text or a field starts, across its box: its `align`
+ *  moves it right of the padding by what the line leaves free. */
+export function lineLeft(n: Node, i: number): number {
+  const s = n.style;
+  const left = n.x + s.padLeft;
+  if (n.tag === TAG_INPUT || s.align === ALIGN_START || s.align === ALIGN_STRETCH) return left;
+  const line = n.rich ? trimEnd(n.lines[i]!) : n.lines[i]!;
+  const free = n.w - s.padLeft - s.padRight - width(s.fontSize, s.bold, line);
+  if (s.align === ALIGN_CENTER) return left + Math.floor(free / 2);
+  if (s.align === ALIGN_END) return left + free;
+  return left;
 }
 
 // A run longer than this many font sizes is not a word but a link, a hash or a
@@ -279,9 +325,11 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   n.measuredW = availW;
   n.measuredH = availH;
   if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON) {
-    const found = wrapped(n.text, s.fontSize, s.bold, innerAvailW);
+    const found = n.rich ? wrappedKeeping(n.text, s.fontSize, s.bold, innerAvailW)
+                         : wrapped(n.text, s.fontSize, s.bold, innerAvailW);
     n.wrapW = innerAvailW;
     n.lines = found.lines;
+    n.lineStarts = found.starts;
     n.contentW = found.width;
     n.contentH = found.height;
     return;

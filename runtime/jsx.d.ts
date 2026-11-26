@@ -91,6 +91,19 @@ interface BoxProps extends BaseProps {
    *  child is a single string. Give it a `key` so press state survives a
    *  re-render, exactly as a button needs one. */
   onClick?: () => void;
+  /** Called for the secondary (right) button pressed over the box. */
+  onContextMenu?: () => void;
+}
+
+/** A stretch of a text in its own colours; offsets are UTF-16, `end`
+ *  exclusive. See `TextSpan` in runtime/dom. */
+interface TextSpanProps {
+  start: number;
+  end: number;
+  color: string;
+  background: string;
+  underline: boolean;
+  clickable: boolean;
 }
 
 /** Interactive controls must carry a key: the arena is rebuilt every render, so
@@ -118,10 +131,20 @@ interface ScrollProps extends BaseProps {
 }
 
 interface TextProps extends BaseProps {
-  /** Exactly one string child. There is no inline markup and no rich text: a
-   *  text node is a run of characters in one style, which is what the painter
-   *  and the layout engine can actually measure. */
+  /** Exactly one string child, in one font. Colour can change along it with
+   *  `spans`; there is no other inline markup. */
   children: string;
+  /** Stretches painted in their own colour and background: links, mentions.
+   *  They must not overlap. */
+  spans?: TextSpanProps[];
+  /** The pointer can select the text and Ctrl+C copies the selection. Needs
+   *  a `key`. */
+  selectable?: boolean;
+  /** Called with the index into `spans` of a clickable span that was
+   *  pressed and released on. Needs a `key`. */
+  onSpanClick?: (index: number) => void;
+  /** Called for the secondary (right) button pressed over the text. */
+  onContextMenu?: () => void;
 }
 
 interface SpacerProps {

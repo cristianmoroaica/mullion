@@ -10,7 +10,8 @@ import {
   DIR_ROW, JUSTIFY_BETWEEN, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_START,
   FIT_CONTAIN, FIT_COVER, FIT_FILL,
   POS_ABSOLUTE, POS_STATIC,
-  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT, Tree
+  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT,
+  TextSpan, Tree, hexColor
 } from "./dom.js";
 import { errorName, imageClose, imageTry, imageHeight, imageWidth } from "./native.js";
 import { Player } from "./media.js";
@@ -84,6 +85,43 @@ export function text(style: Style, key: string, value: string): number {
   const id = t.create(TAG_TEXT, style);
   t.node(id).text = value;
   return attach(id, key, []);
+}
+
+/** The spans of a rich text given none. */
+export function noSpans(): TextSpan[] { return []; }
+
+/** A text that can be selected, carry coloured spans, report a click on a
+ *  span, or answer the secondary button. Kept apart from `text` so a plain
+ *  label keeps the cheaper wrap that may drop the spaces it breaks at. */
+export function richText(style: Style, key: string, value: string, spans: TextSpan[],
+                         selectable: boolean, onSpanClick: ((index: number) => void) | null,
+                         onContext: (() => void) | null): number {
+  const t = current;
+  const id = t.create(TAG_TEXT, style);
+  const n = t.node(id);
+  n.text = value;
+  n.rich = true;
+  n.selectable = selectable;
+  n.spans = spans;
+  for (let i = 0; i < spans.length; i++) {
+    n.spanColors.push(hexColor(spans[i]!.color));
+    n.spanBackgrounds.push(hexColor(spans[i]!.background));
+  }
+  attach(id, key, []);
+  if (onSpanClick !== null) t.onSpanClick(id, onSpanClick);
+  if (onContext !== null) t.onContext(id, onContext);
+  return id;
+}
+
+/** A box that answers the secondary button, and is a click target too when
+ *  `onClick` is given. */
+export function contextBox(style: Style, key: string, children: number[],
+                           onClick: (() => void) | null, onContext: () => void): number {
+  const t = current;
+  const id = attach(t.create(TAG_BOX, style), key, children);
+  if (onClick !== null) t.onClick(id, onClick);
+  t.onContext(id, onContext);
+  return id;
 }
 
 export function button(style: Style, key: string, label: string, onClick: () => void): number {

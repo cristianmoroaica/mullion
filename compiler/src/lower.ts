@@ -23,7 +23,7 @@ function isElementType(name: ts.EntityName): boolean {
 /** Runtime helpers the generated module may need; only the used ones are imported. */
 const ELEMENT_HELPERS = new Set([
   "box", "scroll", "text", "button", "input", "inputSubmit", "spacer", "image", "imageOnError", "video", "popover", "styleOf", "kids",
-  "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle"
+  "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle", "richText", "contextBox", "noSpans"
 ]);
 const DOM_HELPERS = new Set(["rgb", "rgba", "hexColor"]);
 
@@ -310,6 +310,13 @@ export class Lowerer {
 
     if (tag === "box" || tag === "row") {
       const click = a.get("onClick");
+      const context = a.get("onContextMenu");
+      if (context !== undefined) {
+        return f.createCallExpression(this.useElement("contextBox"), undefined,
+          [style, keyExpr, this.childrenExpr(children),
+           this.attrValue(click) ?? f.createNull(),
+           this.attrValue(context)!]);
+      }
       if (click !== undefined) {
         return f.createCallExpression(this.useElement("pressable"), undefined,
           [style, keyExpr, this.childrenExpr(children),
@@ -324,6 +331,19 @@ export class Lowerer {
     }
     if (tag === "text") {
       if (!ts.isJsxElement(node)) throw new Diag(node, "<text> needs a string child");
+      const spans = a.get("spans");
+      const selectable = a.get("selectable");
+      const spanClick = a.get("onSpanClick");
+      const context = a.get("onContextMenu");
+      if (spans !== undefined || selectable !== undefined || spanClick !== undefined ||
+          context !== undefined) {
+        return f.createCallExpression(this.useElement("richText"), undefined,
+          [style, keyExpr, this.textValue(node),
+           this.attrValue(spans) ?? f.createCallExpression(this.useElement("noSpans"), undefined, []),
+           this.attrValue(selectable) ?? f.createFalse(),
+           this.attrValue(spanClick) ?? f.createNull(),
+           this.attrValue(context) ?? f.createNull()]);
+      }
       return f.createCallExpression(this.useElement("text"), undefined,
         [style, keyExpr, this.textValue(node)]);
     }
