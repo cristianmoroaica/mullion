@@ -3,7 +3,7 @@
 // failure are told apart, and paths cross the FFI whole. Runs under
 // MULLION_DIALOG_TEST, so nothing is shown.
 import { init, quit, windowCreate, windowDestroy, pumpEvents } from "../../runtime/native.js";
-import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, dropPush, openPath } from "../../runtime/native.js";
+import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, dropPush, openPath, openUrl } from "../../runtime/native.js";
 import { writeFileSync, unlinkSync } from "node:fs";
 import {
   EV_DROP_BEGIN, EV_DROP_COMPLETE, EV_DROP_FILE, EV_PICK_DONE, EV_PICK_FILE
@@ -139,6 +139,27 @@ ok("a missing file is refused before asking", openPath(win, false, held) === -5,
 ok("a relative path is refused", openPath(win, false, "notes.txt") === -5, "");
 ok("a URL is refused", openPath(win, false, "https://example.com/x.pdf") === -5, "");
 ok("an empty path is refused", openPath(win, false, "") === -5, "");
+
+// A web link goes to the browser through the same requests; only http and
+// https links of plain characters get that far.
+const web = openUrl(win, "https://example.com/a?b=c#d");
+ok("a web link is a request", web > 0, String(web));
+dialogResolve(web, "https://example.com/a?b=c#d", 0);
+evs = drain();
+ok("an opened link is done with count 1", evs.length === 2 && evs[1]!.type === EV_PICK_DONE && evs[1]!.b === 1,
+   summary(evs));
+const plain = openUrl(win, "HTTP://example.com/");
+ok("an http link in capitals is a request", plain > 0, String(plain));
+dialogResolve(plain, "", 0);
+drain();
+ok("a file: link is refused", openUrl(win, "file:///etc/passwd") === -5, "");
+ok("another scheme is refused", openUrl(win, "javascript:alert(1)") === -5, "");
+ok("a link without a host is refused", openUrl(win, "https:///etc/passwd") === -5, "");
+ok("a link with a space is refused", openUrl(win, "https://example.com/a b") === -5, "");
+ok("a link with a newline is refused", openUrl(win, "https://example.com/\nx") === -5, "");
+ok("a link outside ASCII is refused", openUrl(win, "https://exämple.com/") === -5, "");
+ok("a bare scheme is refused", openUrl(win, "https://") === -5, "");
+ok("an empty link is refused", openUrl(win, "") === -5, "");
 
 // A drop goes through the same dispatch a compositor's would.
 dropPush(win, 0, "");

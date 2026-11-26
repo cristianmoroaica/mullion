@@ -584,6 +584,7 @@ declare function muDialogOpen(win: number, mode: number, allowMany: number, filt
 declare function muDialogResolve(req: number, list: string, status: number): number;
 declare function muDropPush(win: number, kind: number, path: string): number;
 declare function muOpenPath(win: number, reveal: number, path: string): number;
+declare function muOpenUrl(win: number, url: string): number;
 declare function muNotificationPost(id: string, title: string, body: string,
                                     target: string, priority: number): number;
 declare function muNotificationRemove(id: string): number;
@@ -617,6 +618,12 @@ export function dialogResolve(req: number, list: string, status: number): number
  *  report -- ARG when the path is not an absolute, openable local file. */
 export function openPath(win: number, reveal: boolean, path: string): number {
   return muOpenPath(win, reveal ? 1 : 0, path);
+}
+
+/** Hand an http or https link to the desktop's browser; anything else is
+ *  refused (-5). A request handle like openPath's, answered the same way. */
+export function openUrl(win: number, url: string): number {
+  return muOpenUrl(win, url);
 }
 /** Test hook: queue a drop as the compositor would. kind 0 begin, 1 file, 2 complete. */
 export function dropPush(win: number, kind: number, path: string): void {

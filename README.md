@@ -243,6 +243,11 @@ URL or a relative path is refused before anything is asked. Without a portal,
 opening falls back to the desktop's own handler (SDL's `xdg-open`, no shell
 involved); revealing has no fallback that is not a shell, so it fails. This is
 the one place the shim links `libdbus-1` directly; SDL already loads it.
+`openWebLink(url, done)` hands a web link to the browser the same way, through
+OpenURI's own call for links, and answers the same `(opened, error)`. Only
+`http` and `https` links with a host, in printable ASCII and without spaces,
+are passed on; a `file:` link, another scheme or a link with control
+characters is refused before the desktop is asked.
 
 The chooser is SDL's, which on Linux goes through the XDG Desktop Portal over
 D-Bus and falls back to zenity where no portal answers. Under a Wayland

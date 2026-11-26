@@ -2426,6 +2426,7 @@ typedef struct {
   char                *folder;  // start location; the path, for open/reveal
   int                  fd;      // the file handed to the portal, for open/reveal
   int                  reveal;
+  int                  uri;     // open a web link (text) rather than a file
 } MuDialog;
 
 static MuDialog   g_dialog[MU_MAX_DIALOG];
@@ -2478,6 +2479,7 @@ static void dialog_free(MuDialog *d) {
   d->text = NULL;
   d->folder = NULL;
   d->nfilters = 0;
+  d->uri = 0;
   d->used = 0;
 }
 
@@ -2595,7 +2597,7 @@ static int open_thread(void *arg) {
     if (!d->reveal && SDL_OpenURL(d->text)) { dialog_post(req, 1, 1, ""); }
     else dialog_post(req, 2, 0, err.message ? err.message : "no session bus");
     dbus_error_free(&err);
-    close(d->fd);
+    if (d->fd >= 0) close(d->fd);
     return 0;
   }
   dbus_connection_set_exit_on_disconnect(c, FALSE);
@@ -2617,15 +2619,21 @@ static int open_thread(void *arg) {
   dbus_connection_flush(c);
 
   DBusMessage *m = dbus_message_new_method_call(PORTAL_NAME, PORTAL_PATH, "org.freedesktop.portal.OpenURI",
-                                                d->reveal ? "OpenDirectory" : "OpenFile");
+                                                d->uri ? "OpenURI" : d->reveal ? "OpenDirectory" : "OpenFile");
   DBusMessageIter it, dict;
   const char *parent = "";
   dbus_message_iter_init_append(m, &it);
   dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &parent);
-  dbus_message_iter_append_basic(&it, DBUS_TYPE_UNIX_FD, &d->fd);
+  if (d->uri) {
+    const char *uri = d->text;
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &uri);
+  } else {
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_UNIX_FD, &d->fd);
+  }
   dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
   add_dict_string(&dict, "handle_token", token);
-  if (!d->reveal) { add_dict_bool(&dict, "ask", 0); add_dict_bool(&dict, "writable", 0); }
+  if (d->uri) add_dict_bool(&dict, "ask", 0);
+  else if (!d->reveal) { add_dict_bool(&dict, "ask", 0); add_dict_bool(&dict, "writable", 0); }
   dbus_message_iter_close_container(&it, &dict);
 
   DBusMessage *reply = dbus_connection_send_with_reply_and_block(c, m, 10000, &err);
@@ -2670,7 +2678,7 @@ static int open_thread(void *arg) {
   }
   dbus_connection_close(c);
   dbus_connection_unref(c);
-  close(d->fd);
+  if (d->fd >= 0) close(d->fd);
   // Portal codes: 0 done, 1 the user cancelled, 2 it could not be done.
   if (result == 0)      dialog_post(req, 1, 1, "");
   else if (result == 1) dialog_post(req, 1, 0, "");
@@ -2700,6 +2708,7 @@ int mu_open_path(int win, int reveal, const uint8_t *path, size_t len) {
     d->folder = NULL;
     d->nfilters = 0;
     d->reveal = reveal != 0;
+    d->uri = 0;
     d->win = win;
     d->used = 1;
     d->gen++;
@@ -2707,6 +2716,47 @@ int mu_open_path(int win, int reveal, const uint8_t *path, size_t len) {
     if (g_dialog_test) { close(d->fd); d->fd = -1; return h; }
     SDL_Thread *t = SDL_CreateThread(open_thread, "mullion-open", d);
     if (!t) { close(d->fd); dialog_free(d); return MU_ERR_PLATFORM; }
+    SDL_DetachThread(t);
+    return h;
+  }
+  return MU_ERR_FULL;
+}
+
+// Open a web link in the desktop's browser, through the portal's OpenURI
+// (the desktop's own handler when there is no portal). Only an http or https
+// link of printable ASCII, no spaces, is passed on: anything else (a file:,
+// a scheme that runs something, a link carrying control characters) is
+// refused here. Answers like mu_open_path.
+int mu_open_url(int win, const uint8_t *url, size_t len) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (!g_dialog_event) return MU_ERR_INIT;
+  if (len < 10 || len > 4096) return MU_ERR_ARG;
+  size_t scheme = 0;
+  if (len > 8 && SDL_strncasecmp((const char *)url, "https://", 8) == 0) scheme = 8;
+  else if (SDL_strncasecmp((const char *)url, "http://", 7) == 0) scheme = 7;
+  if (!scheme || url[scheme] == '/' || url[scheme] == '\0') return MU_ERR_ARG;
+  for (size_t i = 0; i < len; i++)
+    if (url[i] <= 0x20 || url[i] >= 0x7f) return MU_ERR_ARG;
+  for (int i = 0; i < MU_MAX_DIALOG; i++) {
+    MuDialog *d = &g_dialog[i];
+    if (d->used) continue;
+    d->text = SDL_malloc(len + 1);
+    if (!d->text) return MU_ERR_PLATFORM;
+    memcpy(d->text, url, len);
+    d->text[len] = '\0';
+    d->fd = -1;
+    d->folder = NULL;
+    d->nfilters = 0;
+    d->reveal = 0;
+    d->uri = 1;
+    d->win = win;
+    d->used = 1;
+    d->gen++;
+    int h = mu_pack(i, d->gen);
+    if (g_dialog_test) return h;
+    SDL_Thread *t = SDL_CreateThread(open_thread, "mullion-open", d);
+    if (!t) { dialog_free(d); return MU_ERR_PLATFORM; }
     SDL_DetachThread(t);
     return h;
   }

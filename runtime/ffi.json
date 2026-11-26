@@ -655,6 +655,15 @@
       "returns": "i32"
     },
     {
+      "name": "muOpenUrl",
+      "symbol": "mu_open_url",
+      "params": [
+        "i32",
+        "string"
+      ],
+      "returns": "i32"
+    },
+    {
       "name": "muNotificationPost",
       "symbol": "mu_notification_post",
       "params": ["string", "string", "string", "string", "i32"],

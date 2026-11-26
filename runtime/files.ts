@@ -7,7 +7,7 @@
 // what lets a button handler open a chooser without stalling rendering or
 // input, and what keeps the window painting while the chooser is up.
 
-import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, openPath } from "./native.js";
+import { DIALOG_FOLDER, DIALOG_OPEN, DIALOG_SAVE, dialogOpen, dialogResolve, openPath, openUrl } from "./native.js";
 
 export class FileFilter {
   name: string = "";
@@ -160,6 +160,29 @@ function launch(path: string, reveal: boolean, done: Opened): void {
  *  portal's OpenURI as a file descriptor, so a sandboxed desktop grants that
  *  one file and nothing else; with no portal, the desktop's own handler. */
 export function openLocalFile(path: string, done: Opened): void { launch(path, false, done); }
+
+/** Open a web link in the desktop's browser. Only http and https links of
+ *  plain characters are passed on; a file:, another scheme or a link with
+ *  spaces or control characters is refused with an error and never reaches
+ *  the desktop. */
+export function openWebLink(url: string, done: Opened): void {
+  const p = new Pending((paths: string[], error: string) => { /* replaced below */ });
+  p.done = (paths: string[], error: string) => { done(paths.length >= 0 && p.count > 0, error); };
+  if (frontWin === 0) {
+    p.error = "no window to attach the request to";
+    failed.push(p);
+    return;
+  }
+  const req = openUrl(frontWin, url);
+  if (req < 0) {
+    p.error = req === -5 ? "not a web link: " + url
+            : req === -3 ? "too many requests open at once" : "the desktop could not be asked";
+    failed.push(p);
+    return;
+  }
+  p.req = req;
+  inflight.push(p);
+}
 
 /** Show a local file in the file manager, selected. Portal only: there is no
  *  fallback for this that is not a shell. */
