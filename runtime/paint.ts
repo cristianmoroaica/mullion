@@ -17,7 +17,7 @@ import {
   TAG_VIDEO,
   Tree
 } from "./dom.js";
-import { hasSelection, input, selEnd, selStart } from "./events.js";
+import { caretText, hasSelection, input, selEnd, selStart } from "./events.js";
 import { get, lineHeight, width } from "./fonts.js";
 import {
   clear,
@@ -160,7 +160,7 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       // for a single-line field is always the one line there is.
       const focusedHere = node.key === input.focusKey && node.key.length > 0;
       if (focusedHere && i === node.lines.length - 1) {
-        const content = node.value.length > 0 ? node.value : node.text;
+        const content = caretText(node);
         if (hasSelection(input)) {
           const a = selStart(input);
           const b = selEnd(input);

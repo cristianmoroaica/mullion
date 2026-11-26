@@ -26,6 +26,14 @@ export class Input {
   selecting: boolean = false;
 }
 
+/** The text a caret and a selection index into. A field's is its value even
+ *  while that is empty: the placeholder painted in its place is a hint, not
+ *  text the user has, so it takes no caret position and cannot be selected. */
+export function caretText(node: Node): string {
+  if (node.tag === TAG_INPUT) return node.value;
+  return node.value.length > 0 ? node.value : node.text;
+}
+
 /** Ordered selection bounds. */
 export function selStart(io: Input): number { return io.caret < io.anchor ? io.caret : io.anchor; }
 export function selEnd(io: Input): number { return io.caret > io.anchor ? io.caret : io.anchor; }
@@ -158,7 +166,7 @@ export function dismissPopovers(t: Tree, out: Dispatch): boolean {
  *  length, so the linear walk is the version that cannot be subtly wrong. */
 export function caretFromX(node: Node, x: number): number {
   const s = node.style;
-  const v = node.value.length > 0 ? node.value : node.text;
+  const v = caretText(node);
   const left = node.x + s.padLeft;
   if (x <= left) return 0;
   let best = 0;
