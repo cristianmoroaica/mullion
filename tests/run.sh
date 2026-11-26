@@ -40,6 +40,10 @@ echo "focus"
 bash tests/focus.sh || status=1
 
 echo
+echo "placeholder"
+bash tests/placeholder.sh || status=1
+
+echo
 echo "heap"
 ./tests/heap.sh || status=1
 

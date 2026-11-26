@@ -149,7 +149,11 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       } else if (s.align === ALIGN_END) {
         tx += innerW - width(s.fontSize, s.bold, line);
       }
-      drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(s.color.a));
+      // An empty field paints its placeholder in `text`; draw it as a hint at
+      // reduced ink so it cannot be mistaken for something already typed.
+      const hint = node.tag === TAG_INPUT && node.value.length === 0;
+      const inkA = hint ? Math.floor(s.color.a * 45 / 100) : s.color.a;
+      drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(inkA));
 
       // Selection highlight, then the caret on top. Both are drawn for the
       // focused node only, and only on the line the offsets fall in -- which
