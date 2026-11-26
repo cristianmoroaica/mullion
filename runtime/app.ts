@@ -313,8 +313,13 @@ export function run(cfg: Config, render: (t: Tree) => number,
 
 /** Render and lay out one window's tree, replacing the one it had. Returns the
  *  tree replaced, which layout and the popover pass compare against. */
+/** MULLION_FRAME_LOG prints where each frame's time went. */
+const frameLog = process.env["MULLION_FRAME_LOG"] !== undefined;
+let frameRenderMs = 0;
+let frameLayoutMs = 0;
 
 function buildTree(w: Win): Tree {
+  const renderStarted = ticks();
   const next = new Tree();
   // Elements are built against an implicit tree so generated TSX never has
   // to thread it through every component signature.
@@ -328,7 +333,10 @@ function buildTree(w: Win): Tree {
   }
   const previous = w.tree;
   w.tree = next;
+  const layoutStarted = ticks();
+  frameRenderMs += layoutStarted - renderStarted;
   layout(w.tree, w.width, w.height, previous);
+  frameLayoutMs += ticks() - layoutStarted;
   return previous;
 }
 
@@ -336,6 +344,8 @@ function buildTree(w: Win): Tree {
 function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boolean): boolean {
   if (!w.open || !w.visible || !w.needsRedraw) return false;
   const started = ticks();
+  frameRenderMs = 0;
+  frameLayoutMs = 0;
   let previous = buildTree(w);
   // A popover whose anchor went away tells its handler now, and one that has
   // just opened takes the keyboard. Either way the tree just built is behind
@@ -355,6 +365,12 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   if (flushImageErrors()) w.needsRedraw = true;
   stats.frames++;
   stats.lastFrameMs = ticks() - started;
+  if (frameLog) {
+    console.log("mullion frame ms=" + String(stats.lastFrameMs) + " render=" + String(frameRenderMs) +
+                " layout=" + String(frameLayoutMs) +
+                " paint=" + String(stats.lastFrameMs - frameRenderMs - frameLayoutMs) +
+                " nodes=" + String(w.tree.nodes.length));
+  }
   stats.cacheHits = cacheHits();
   stats.cacheMisses = cacheMisses();
   return true;
