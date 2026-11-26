@@ -11,7 +11,7 @@ import { Dispatch, Input, KEY_A, KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT,
          MOD_CTRL, MOD_SHIFT, hasSelection, keyDown, selEnd, selStart,
          textInput as typeInto } from "../../runtime/events.js";
 import { hitTest } from "../../runtime/events.js";
-import { layout, wrap } from "../../runtime/layout.js";
+import { layout, wrap, wrapStats } from "../../runtime/layout.js";
 import { init, quit } from "../../runtime/native.js";
 import { width as textWidth } from "../../runtime/fonts.js";
 
@@ -555,6 +555,51 @@ function testWrapReuseAcrossFrames(): void {
 }
 
 
+// ---- a thread of bubbles in nested rows is wrapped once, not every frame.
+// Each bubble's text is measured at several widths in a frame (the row's whole
+// width, then the width it got, at every level of nesting). A cache that held
+// two widths per node re-wrapped nearly every bubble on every frame of a long
+// chat; the second identical frame must wrap nothing.
+function testNestedRowsWrapOnce(): void {
+  function build(): Tree {
+    const t = new Tree();
+    const root = makeBox(t, styled());
+    t.root = root;
+    for (let i = 0; i < 40; i++) {
+      const row = makeBox(t, styled());
+      t.node(row).style.direction = DIR_ROW;
+      t.append(root, row);
+      const avatar = makeBox(t, styled());
+      t.node(avatar).style.width = 32;
+      t.append(row, avatar);
+      const column = makeBox(t, styled());
+      t.node(column).style.grow = 1;
+      t.append(row, column);
+      const header = makeBox(t, styled());
+      t.node(header).style.direction = DIR_ROW;
+      t.append(column, header);
+      const name = t.create(TAG_TEXT, styled());
+      t.node(name).text = "Sender " + String(i % 3);
+      t.append(header, name);
+      const body = t.create(TAG_TEXT, styled());
+      t.node(body).text = "message " + String(i) + " says something long enough to wrap over "
+        + "more than one line of the column it sits in, as chat messages do";
+      t.append(column, body);
+    }
+    return t;
+  }
+  const first = build();
+  layout(first, 300, 4000);
+  const before = wrapStats(0);
+  const second = build();
+  layout(second, 300, 4000, first);
+  eq("an unchanged frame wraps no text again", wrapStats(0) - before, 0);
+  const lastFirst = first.node(first.node(first.root).children[39]!).y;
+  const lastSecond = second.node(second.node(second.root).children[39]!).y;
+  eq("and lays the bubbles out the same", lastSecond, lastFirst);
+  ok("the bodies did wrap", second.node(6).lines.length > 1);
+}
+
 // ---- a pane that contains a scroll can shrink, so its footer stays put.
 // The pane itself does not clip, but the list inside it does, and that is what
 // has to give way when the content is taller than the window. Charging the pane
@@ -607,6 +652,7 @@ function testScrollAbsorbsSoSiblingsSurvive(): void {
 
 testRowChildWrapsAtFinalWidth();
 testWrapReuseAcrossFrames();
+testNestedRowsWrapOnce();
 testScrollAbsorbsSoSiblingsSurvive();
 testPaddingAndGap();
 testAlignCenter();

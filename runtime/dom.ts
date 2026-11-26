@@ -161,19 +161,12 @@ export class Node {
    *  a caret offset can be placed on a line and a click on a line turned back
    *  into an offset. Empty for every other node. */
   lineStarts: number[] = [];
-  /** The width `lines` was wrapped to, or -1 if this node has not been measured.
-   *  Recorded so the next frame can tell whether the same wrap still applies.
-   *
-   *  There are two slots because a row's children are measured twice in a
-   *  frame: once against the container's whole width to find their basis, and
-   *  again at the width `grow` actually gave them. Keeping only the last would
-   *  make the next frame miss on the first of those two measurements and
-   *  re-wrap the entire subtree for nothing. */
+  /** The width `lines` was wrapped to, or -1 if this node has not been measured. */
   wrapW: number = -1;
-  altW: number = -1;
-  altLines: string[] = [];
-  altContentW: number = 0;
-  altContentH: number = 0;
+  /** The room this node was last measured in this frame, so measuring it again
+   *  in the same room is skipped. -1 until it is measured. */
+  measuredW: number = -1;
+  measuredH: number = -1;
 
   onClick: number = -1;      // index into Tree.clickHandlers, -1 for none
   onInput: number = -1;      // index into Tree.inputHandlers

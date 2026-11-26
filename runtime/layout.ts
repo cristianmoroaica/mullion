@@ -172,52 +172,88 @@ function measureField(n: Node, innerAvailW: number): void {
   n.contentH = lineHeight(s.fontSize, s.bold) * fieldRows(n);
 }
 
-// The tree from the previous frame, consulted for wrapped text.
+// Wrapped text, kept across frames.
 //
 // Wrapping is by far the most expensive thing layout does: it measures a
-// growing candidate string once per word, through the font, and the app that
-// prompted this holds a thread of chat messages nearly a megabyte long. Almost
-// none of that text changes between frames -- a click on a sidebar row leaves
-// every message exactly as it was -- so re-wrapping all of it on every render
-// was costing hundreds of megabytes of churn for no change in the result.
+// growing candidate string once per word, through the font. Almost none of the
+// text in a window changes between frames -- a click on a sidebar row leaves
+// every message exactly as it was -- so each wrap is kept, by its text, font
+// and width, and a later frame that asks for the same takes it.
 //
-// The trees are built by the same render function in the same order, so a node
-// usually lands at the same id it had last frame. That is a hint, not a
-// promise: the reuse is only taken when the tag, the text, the font and the
-// wrap width all match, which makes a mismatched id merely a miss.
-let prev: Tree | null = null;
+// It is keyed by width as well as text because one node is measured at several
+// widths in a frame: a row measures its children against its whole width to
+// find their basis, then again at the width each actually got, and rows nest.
+// An earlier cache kept two widths per node, found by the node's place in the
+// previous tree; a chat of 180 messages needed more than two, so nearly every
+// text was wrapped again on every frame, about 30 ms of a 37 ms frame.
+//
+// Entries live in two generations. Every lookup moves its entry into the
+// current one, and when that has grown past WRAP_CACHE at the start of a
+// layout it becomes the previous one and the older is dropped, so what the
+// window still shows is kept and what it no longer shows ages out.
+class Wrapped {
+  constructor(public lines: string[], public width: number, public height: number) {}
+}
+const WRAP_CACHE = 8192;
+let wrapsNow = new Map<string, Wrapped>();
+let wrapsBefore = new Map<string, Wrapped>();
+// The narrowest a text can be: its widest unbreakable run. Asked only on the
+// shrink path, but there for every bubble of a chat, word by word.
+let narrowNow = new Map<string, number>();
+let narrowBefore = new Map<string, number>();
 
-function reuseText(n: Node, id: number, innerAvailW: number): boolean {
-  if (prev === null) return false;
-  const p = prev;
-  if (id >= p.nodes.length) return false;
-  const o = p.nodes[id]!;
-  if (o.tag !== n.tag || o.text !== n.text) return false;
-  if (o.style.fontSize !== n.style.fontSize || o.style.bold !== n.style.bold) return false;
-  let lines: string[] = o.lines;
-  let cw = o.contentW;
-  let ch = o.contentH;
-  if (o.wrapW !== innerAvailW) {
-    if (o.altW !== innerAvailW) return false;
-    lines = o.altLines; cw = o.altContentW; ch = o.altContentH;
-  }
-  adopt(n, innerAvailW, lines, cw, ch);
-  return true;
+function fontKey(size: number, bold: boolean): string {
+  return String(size) + (bold ? "b" : "r");
 }
 
-/** Take a measurement, keeping whatever this node held before as the alternate
- *  so a second measurement at a different width does not discard the first. */
-function adopt(n: Node, w: number, lines: string[], cw: number, ch: number): void {
-  if (n.wrapW >= 0 && n.wrapW !== w) {
-    n.altW = n.wrapW;
-    n.altLines = n.lines;
-    n.altContentW = n.contentW;
-    n.altContentH = n.contentH;
+function wrapped(text: string, size: number, bold: boolean, maxW: number): Wrapped {
+  const key = fontKey(size, bold) + String(maxW) + "\u0001" + text;
+  const now = wrapsNow.get(key);
+  if (now !== undefined) return now;
+  let found = wrapsBefore.get(key);
+  if (found === undefined) {
+    const lines = wrap(text, size, bold, maxW);
+    let widest = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const w = width(size, bold, lines[i]!);
+      if (w > widest) widest = w;
+    }
+    found = new Wrapped(lines, widest, lineHeight(size, bold) * (lines.length === 0 ? 1 : lines.length));
   }
-  n.wrapW = w;
-  n.lines = lines;
-  n.contentW = cw;
-  n.contentH = ch;
+  wrapsNow.set(key, found);
+  return found;
+}
+
+function narrowest(text: string, size: number, bold: boolean): number {
+  const key = fontKey(size, bold) + "\u0001" + text;
+  const now = narrowNow.get(key);
+  if (now !== undefined) return now;
+  let found = narrowBefore.get(key);
+  if (found === undefined) {
+    // The widest run with no break opportunity inside it. Scanning for the
+    // runs directly avoids materialising a wrap at width 1, which would
+    // allocate one string per word and keep them all alive at once.
+    let widest = 0;
+    let start = 0;
+    for (let i = 0; i <= text.length; i++) {
+      const c = i < text.length ? text.charAt(i) : " ";
+      if (c !== " " && c !== "\n" && c !== "\t") continue;
+      if (i > start) {
+        const w = width(size, bold, text.substring(start, i));
+        if (w > widest) widest = w;
+      }
+      start = i + 1;
+    }
+    found = widest;
+  }
+  narrowNow.set(key, found);
+  return found;
+}
+
+/** Start a new generation once the current one has grown past its bound. */
+function ageTextCaches(): void {
+  if (wrapsNow.size > WRAP_CACHE) { wrapsBefore = wrapsNow; wrapsNow = new Map<string, Wrapped>(); }
+  if (narrowNow.size > WRAP_CACHE) { narrowBefore = narrowNow; narrowNow = new Map<string, number>(); }
 }
 
 /** Bottom-up pass. `availW` is the width the node may occupy, used for wrapping. */
@@ -228,16 +264,19 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   const innerAvailH = (s.height === AUTO ? availH : s.height) - s.padTop - s.padBottom;
 
   if (n.tag === TAG_INPUT) { measureField(n, innerAvailW); return; }
+  // A subtree's measurement depends only on it and the room it is given, so
+  // one measured last at this size already holds the answer. Rows measure
+  // their children once to find their basis and again at the width they got,
+  // and when the two agree this saves walking the whole subtree twice.
+  if (n.measuredW === availW && n.measuredH === availH) return;
+  n.measuredW = availW;
+  n.measuredH = availH;
   if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON) {
-    if (reuseText(n, id, innerAvailW)) return;
-    const fresh = wrap(n.text, s.fontSize, s.bold, innerAvailW);
-    let widest = 0;
-    for (let i = 0; i < fresh.length; i++) {
-      const w = width(s.fontSize, s.bold, fresh[i]!);
-      if (w > widest) widest = w;
-    }
-    const lh = lineHeight(s.fontSize, s.bold);
-    adopt(n, innerAvailW, fresh, widest, lh * (fresh.length === 0 ? 1 : fresh.length));
+    const found = wrapped(n.text, s.fontSize, s.bold, innerAvailW);
+    n.wrapW = innerAvailW;
+    n.lines = found.lines;
+    n.contentW = found.width;
+    n.contentH = found.height;
     return;
   }
 
@@ -338,19 +377,7 @@ export function minContentW(t: Tree, id: number): number {
     // The widest run with no break opportunity inside it. Scanning for the runs
     // directly avoids materialising a wrap at width 1, which would allocate one
     // string per word and keep them all alive at once.
-    let narrowest = 0;
-    let start = 0;
-    const text = n.text;
-    for (let i = 0; i <= text.length; i++) {
-      const c = i < text.length ? text.charAt(i) : " ";
-      if (c !== " " && c !== "\n" && c !== "\t") continue;
-      if (i > start) {
-        const w = width(s.fontSize, s.bold, text.substring(start, i));
-        if (w > narrowest) narrowest = w;
-      }
-      start = i + 1;
-    }
-    return narrowest;
+    return narrowest(n.text, s.fontSize, s.bold);
   }
 
   if (n.tag === TAG_IMAGE || n.tag === TAG_VIDEO) return n.imgW;
@@ -748,11 +775,12 @@ function placePopovers(t: Tree, w: number, h: number): void {
   }
 }
 
+/** `previous` is accepted for callers written when wraps were carried over
+ *  from the last frame's tree; the text cache above has replaced that. */
 export function layout(t: Tree, w: number, h: number, previous: Tree | null = null): void {
   if (t.root < 0) return;
-  prev = previous;
+  ageTextCaches();
   measure(t, t.root, w, h);
   arrange(t, t.root, 0, 0, w, h);
   placePopovers(t, w, h);
-  prev = null;
 }
