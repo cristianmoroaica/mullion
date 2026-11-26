@@ -34,6 +34,10 @@ export function caretText(node: Node): string {
   return node.value.length > 0 ? node.value : node.text;
 }
 
+/** Past the end of any value. Clamped wherever a caret is used, so it means
+ *  "after the last character" without knowing the value's length. */
+export const CARET_END = 1073741823;
+
 /** Ordered selection bounds. */
 export function selStart(io: Input): number { return io.caret < io.anchor ? io.caret : io.anchor; }
 export function selEnd(io: Input): number { return io.caret > io.anchor ? io.caret : io.anchor; }

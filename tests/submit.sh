@@ -37,5 +37,11 @@ check "a field without onSubmit ignores Return" "$(drive "click:60,68|type:x|key
 check "click:@key reaches the keyed field" "$(drive "click:@draft|type:keyed|key:13")" "submit keyed"
 check "click:@key on the second field" "$(drive "click:@plain|type:y|key:13")" "plain y"
 
+# An action can move focus into a field: typing then lands there, at the end.
+check "focusControl from a button focuses the field" \
+  "$(drive "click:@reply|type:yes|key:13")" "submit re: yes"
+check "focus given by an action survives a later action" \
+  "$(drive "click:@plain|click:@reply|type:a|click:@reply|type:b|key:13")" "submit re: b"
+
 echo "  submit: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

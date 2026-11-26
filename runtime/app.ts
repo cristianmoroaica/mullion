@@ -7,6 +7,7 @@
 
 import { Color, TAG_SCROLL, Tree, rgb } from "./dom.js";
 import {
+  CARET_END,
   Dispatch,
   input,
   carryScroll,
@@ -272,6 +273,18 @@ export function invalidateAll(): void {
  *  and focused controls — the equivalent of :hover and :focus, resolved in the
  *  app rather than in a stylesheet. */
 export { input };
+
+/** Give keyboard focus to the control with this key, as a click on it would,
+ *  with the caret after the last character of its value. For an action that
+ *  ends in a field: choosing Reply focuses the composer. A key no control has
+ *  yet takes focus when a control with it appears. */
+export function focusControl(key: string): void {
+  input.focusKey = key;
+  input.caret = CARET_END;
+  input.anchor = CARET_END;
+  input.selecting = false;
+  invalidateAll();
+}
 
 /** Repaint on the next turn. Kept for single-window apps, where "the window"
  *  is unambiguous; multi-window apps mark the window they changed. */
