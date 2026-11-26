@@ -67,6 +67,10 @@ echo "reclip"
 bash tests/reclip.sh || status=1
 
 echo
+echo "rounded"
+bash tests/rounded.sh || status=1
+
+echo
 echo "media"
 ./tests/media.sh || status=1
 

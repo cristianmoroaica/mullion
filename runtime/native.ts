@@ -106,6 +106,12 @@ declare function muMediaWaveformPeakX1000(m: number, bin: number): number;
 declare function muMediaWaveformErrorByte(m: number, i: number): number;
 declare function muMediaDraw(win: number, m: number, x: number, y: number, w: number, h: number,
                              sx: number, sy: number, sw: number, sh: number, alpha: number): number;
+declare function muMediaDrawRound(win: number, m: number, x: number, y: number, w: number, h: number,
+                                  sx: number, sy: number, sw: number, sh: number, radius: number,
+                                  alpha: number): number;
+declare function muImageDrawRound(win: number, img: number, x: number, y: number, w: number, h: number,
+                                  sx: number, sy: number, sw: number, sh: number, radius: number,
+                                  alpha: number): number;
 declare function muMediaClose(m: number): number;
 declare function muMediaCount(): number;
 
@@ -351,6 +357,12 @@ export function imageDraw(win: number, img: number, x: number, y: number, w: num
                           sx: number, sy: number, sw: number, sh: number, alpha: number): void {
   check(muImageDraw(win, img, x, y, w, h, sx, sy, sw, sh, alpha), "image draw");
 }
+/** imageDraw with the corners rounded to `radius`, the rim smoothed. */
+export function imageDrawRound(win: number, img: number, x: number, y: number, w: number, h: number,
+                               sx: number, sy: number, sw: number, sh: number, radius: number,
+                               alpha: number): void {
+  check(muImageDrawRound(win, img, x, y, w, h, sx, sy, sw, sh, radius, alpha), "image draw");
+}
 export function imageClose(img: number): void { check(muImageClose(img), "image close"); }
 export function imageCount(): number { return muImageCount(); }
 
@@ -438,6 +450,11 @@ export function mediaWaveformError(m: number): string {
 export function mediaDraw(win: number, m: number, x: number, y: number, w: number, h: number,
                           sx: number, sy: number, sw: number, sh: number, alpha: number): number {
   return muMediaDraw(win, m, x, y, w, h, sx, sy, sw, sh, alpha);
+}
+export function mediaDrawRound(win: number, m: number, x: number, y: number, w: number, h: number,
+                               sx: number, sy: number, sw: number, sh: number, radius: number,
+                               alpha: number): number {
+  return muMediaDrawRound(win, m, x, y, w, h, sx, sy, sw, sh, radius, alpha);
 }
 export function mediaClose(m: number): number { return muMediaClose(m); }
 export function mediaCount(): number { return muMediaCount(); }

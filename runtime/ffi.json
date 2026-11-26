@@ -455,6 +455,8 @@
     { "name": "muMediaWaveformPeakX1000", "symbol": "mu_media_waveform_peak_x1000", "params": ["i32", "i32"], "returns": "i32" },
     { "name": "muMediaWaveformErrorByte", "symbol": "mu_media_waveform_error_byte", "params": ["i32", "i32"], "returns": "i32" },
     { "name": "muMediaDraw", "symbol": "mu_media_draw", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "u8"], "returns": "i32" },
+    { "name": "muMediaDrawRound", "symbol": "mu_media_draw_round", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "u8"], "returns": "i32" },
+    { "name": "muImageDrawRound", "symbol": "mu_image_draw_round", "params": ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "u8"], "returns": "i32" },
     { "name": "muMediaClose", "symbol": "mu_media_close", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaCount", "symbol": "mu_media_count", "params": [], "returns": "i32" },
     { "name": "muRecordDeviceCount", "symbol": "mu_record_device_count", "params": [], "returns": "i32" },

@@ -30,7 +30,9 @@ import {
   fillRect,
   fillRoundRect,
   imageDraw,
+  imageDrawRound,
   mediaDraw,
+  mediaDrawRound,
   present,
   strokeRect
 } from "./native.js";
@@ -38,8 +40,11 @@ import {
 // A picture and a video frame are fitted the same way; only who owns the
 // texture differs.
 function blit(win: number, tag: number, handle: number, x: number, y: number, w: number, h: number,
-              sx: number, sy: number, sw: number, sh: number, alpha: number): void {
-  if (tag === TAG_VIDEO) mediaDraw(win, handle, x, y, w, h, sx, sy, sw, sh, alpha);
+              sx: number, sy: number, sw: number, sh: number, radius: number, alpha: number): void {
+  if (radius > 0) {
+    if (tag === TAG_VIDEO) mediaDrawRound(win, handle, x, y, w, h, sx, sy, sw, sh, radius, alpha);
+    else imageDrawRound(win, handle, x, y, w, h, sx, sy, sw, sh, radius, alpha);
+  } else if (tag === TAG_VIDEO) mediaDraw(win, handle, x, y, w, h, sx, sy, sw, sh, alpha);
   else imageDraw(win, handle, x, y, w, h, sx, sy, sw, sh, alpha);
 }
 
@@ -96,7 +101,7 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       const iw = node.imgW > 0 ? node.imgW : boxW;
       const ih = node.imgH > 0 ? node.imgH : boxH;
       if (s.fit === FIT_FILL) {
-        blit(win, node.tag, node.image, boxX, boxY, boxW, boxH, 0, 0, 0, 0, fade(255));
+        blit(win, node.tag, node.image, boxX, boxY, boxW, boxH, 0, 0, 0, 0, s.radius, fade(255));
       } else if (s.fit === FIT_COVER) {
         // Crop in source space so the box is filled exactly and nothing spills
         // outside it -- cheaper and more predictable than an extra clip.
@@ -105,13 +110,13 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
         const sh = Math.round(boxH / scale);
         const sx = Math.round((iw - sw) / 2);
         const sy = Math.round((ih - sh) / 2);
-        blit(win, node.tag, node.image, boxX, boxY, boxW, boxH, sx, sy, sw, sh, fade(255));
+        blit(win, node.tag, node.image, boxX, boxY, boxW, boxH, sx, sy, sw, sh, s.radius, fade(255));
       } else {
         const scale = (boxW / iw) < (boxH / ih) ? (boxW / iw) : (boxH / ih);
         const dw = Math.round(iw * scale);
         const dh = Math.round(ih * scale);
         blit(win, node.tag, node.image, boxX + Math.floor((boxW - dw) / 2),
-             boxY + Math.floor((boxH - dh) / 2), dw, dh, 0, 0, 0, 0, fade(255));
+             boxY + Math.floor((boxH - dh) / 2), dw, dh, 0, 0, 0, 0, s.radius, fade(255));
       }
     }
   }

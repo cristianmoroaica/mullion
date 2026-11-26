@@ -976,6 +976,69 @@ int mu_image_height(int img) { MuImage *s = image_of(img); return s ? s->h : MU_
 
 // Source rect (sx,sy,sw,sh) lets one decoded sheet back many drawn regions;
 // pass sw <= 0 to mean "the whole image".
+// A texture drawn into a rounded rectangle: a fan of textured triangles
+// filling the shape to half a pixel inside its edge, and a one-pixel strip
+// around it whose outer side is transparent, so the rim is smooth like
+// mu_fill_round_rect's. `src` is the part of the texture to show (NULL for
+// all of it); the radius is clamped to half the shorter side.
+#define MU_ROUND_SEGMENTS 16
+static int draw_texture_round(SDL_Renderer *r, SDL_Texture *tex, const SDL_FRect *src,
+                              const SDL_FRect *dst, int radius, uint8_t alpha) {
+  float tw = 0, th = 0;
+  if (!SDL_GetTextureSize(tex, &tw, &th) || tw <= 0 || th <= 0) return MU_ERR_PLATFORM;
+  SDL_FRect part = src ? *src : (SDL_FRect){ 0, 0, tw, th };
+  float maxr = (dst->w < dst->h ? dst->w : dst->h) / 2.0f;
+  float rad = (float)radius > maxr ? maxr : (float)radius;
+  int seg = (int)(rad / 2.0f);
+  if (seg < 3) seg = 3;
+  if (seg > MU_ROUND_SEGMENTS) seg = MU_ROUND_SEGMENTS;
+  enum { MAXP = 4 * (MU_ROUND_SEGMENTS + 1) };
+  float px[MAXP], py[MAXP], nx[MAXP], ny[MAXP];
+  int n = 0;
+  // Corners clockwise from the top left; each arc runs a quarter turn.
+  const float cx[4] = { dst->x + rad, dst->x + dst->w - rad, dst->x + dst->w - rad, dst->x + rad };
+  const float cy[4] = { dst->y + rad, dst->y + rad, dst->y + dst->h - rad, dst->y + dst->h - rad };
+  const float start[4] = { SDL_PI_F, 1.5f * SDL_PI_F, 0.0f, 0.5f * SDL_PI_F };
+  for (int c = 0; c < 4; c++) {
+    for (int i = 0; i <= seg; i++) {
+      float a = start[c] + 0.5f * SDL_PI_F * (float)i / (float)seg;
+      nx[n] = SDL_cosf(a); ny[n] = SDL_sinf(a);
+      px[n] = cx[c] + rad * nx[n]; py[n] = cy[c] + rad * ny[n];
+      n++;
+    }
+  }
+  SDL_Vertex v[1 + 2 * MAXP];
+  int idx[9 * MAXP];
+  SDL_FColor solid = { 1, 1, 1, (float)alpha / 255.0f };
+  SDL_FColor clear = { 1, 1, 1, 0 };
+  float mx = dst->x + dst->w / 2, my = dst->y + dst->h / 2;
+#define MU_UV(X, Y) (SDL_FPoint){ (part.x + ((X) - dst->x) / dst->w * part.w) / tw, \
+                                  (part.y + ((Y) - dst->y) / dst->h * part.h) / th }
+  v[0] = (SDL_Vertex){ { mx, my }, solid, MU_UV(mx, my) };
+  for (int i = 0; i < n; i++) {
+    float ix = px[i] - 0.5f * nx[i], iy = py[i] - 0.5f * ny[i];
+    float ox = px[i] + 0.5f * nx[i], oy = py[i] + 0.5f * ny[i];
+    v[1 + 2 * i] = (SDL_Vertex){ { ix, iy }, solid, MU_UV(ix, iy) };
+    v[2 + 2 * i] = (SDL_Vertex){ { ox, oy }, clear, MU_UV(ox, oy) };
+  }
+#undef MU_UV
+  int k = 0;
+  for (int i = 0; i < n; i++) {
+    int j = (i + 1) % n;
+    int in_i = 1 + 2 * i, out_i = 2 + 2 * i, in_j = 1 + 2 * j, out_j = 2 + 2 * j;
+    idx[k++] = 0; idx[k++] = in_i; idx[k++] = in_j;
+    idx[k++] = in_i; idx[k++] = out_i; idx[k++] = out_j;
+    idx[k++] = in_i; idx[k++] = out_j; idx[k++] = in_j;
+  }
+  SDL_BlendMode was = SDL_BLENDMODE_NONE;
+  SDL_GetTextureBlendMode(tex, &was);
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+  SDL_SetTextureAlphaMod(tex, 255);
+  bool ok = SDL_RenderGeometry(r, tex, v, 1 + 2 * n, idx, k);
+  SDL_SetTextureBlendMode(tex, was);
+  return ok ? MU_OK : MU_ERR_PLATFORM;
+}
+
 int mu_image_draw(int win, int img, int x, int y, int w, int h,
                   int sx, int sy, int sw, int sh, uint8_t alpha) {
   MuWin *ws = win_of(win);
@@ -989,6 +1052,20 @@ int mu_image_draw(int win, int img, int x, int y, int w, int h,
     return SDL_RenderTexture(ws->r, is->tex, &src, &dst) ? MU_OK : MU_ERR_PLATFORM;
   }
   return SDL_RenderTexture(ws->r, is->tex, NULL, &dst) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+// mu_image_draw with the corners rounded to `radius`.
+int mu_image_draw_round(int win, int img, int x, int y, int w, int h,
+                        int sx, int sy, int sw, int sh, int radius, uint8_t alpha) {
+  if (radius <= 0) return mu_image_draw(win, img, x, y, w, h, sx, sy, sw, sh, alpha);
+  MuWin *ws = win_of(win);
+  MuImage *is = image_of(img);
+  if (!ws || !is) return MU_ERR_HANDLE;
+  if (is->win != win) return MU_ERR_ARG;
+  if (w <= 0 || h <= 0) return MU_OK;
+  SDL_FRect dst = { (float)x, (float)y, (float)w, (float)h };
+  SDL_FRect src = { (float)sx, (float)sy, (float)sw, (float)sh };
+  return draw_texture_round(ws->r, is->tex, sw > 0 && sh > 0 ? &src : NULL, &dst, radius, alpha);
 }
 
 int mu_image_close(int img) {
@@ -1920,6 +1997,10 @@ int mu_media_waveform_error_byte(int media, int i) {
   return (unsigned char)m->wave_err[i];
 }
 
+// mu_media_draw with the corners rounded to `radius`.
+int mu_media_draw_round(int win, int media, int x, int y, int w, int h,
+                        int sx, int sy, int sw, int sh, int radius, uint8_t alpha);
+
 // Same contract as mu_image_draw. Before the first frame, and for audio,
 // there is nothing to draw and nothing is.
 int mu_media_draw(int win, int media, int x, int y, int w, int h,
@@ -1936,6 +2017,19 @@ int mu_media_draw(int win, int media, int x, int y, int w, int h,
     return SDL_RenderTexture(ws->r, m->tex, &src, &dst) ? MU_OK : MU_ERR_PLATFORM;
   }
   return SDL_RenderTexture(ws->r, m->tex, NULL, &dst) ? MU_OK : MU_ERR_PLATFORM;
+}
+
+int mu_media_draw_round(int win, int media, int x, int y, int w, int h,
+                        int sx, int sy, int sw, int sh, int radius, uint8_t alpha) {
+  if (radius <= 0) return mu_media_draw(win, media, x, y, w, h, sx, sy, sw, sh, alpha);
+  MuWin *ws = win_of(win);
+  MuMedia *m = media_of(media);
+  if (!ws || !m) return MU_ERR_HANDLE;
+  if (m->win != win) return MU_ERR_ARG;
+  if (!m->tex || m->frames == 0 || w <= 0 || h <= 0) return MU_OK;
+  SDL_FRect dst = { (float)x, (float)y, (float)w, (float)h };
+  SDL_FRect src = { (float)sx, (float)sy, (float)sw, (float)sh };
+  return draw_texture_round(ws->r, m->tex, sw > 0 && sh > 0 ? &src : NULL, &dst, radius, alpha);
 }
 
 int mu_media_close(int media) {
