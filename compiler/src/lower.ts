@@ -22,7 +22,7 @@ function isElementType(name: ts.EntityName): boolean {
 
 /** Runtime helpers the generated module may need; only the used ones are imported. */
 const ELEMENT_HELPERS = new Set([
-  "box", "scroll", "text", "button", "input", "spacer", "image", "imageOnError", "video", "popover", "styleOf", "kids",
+  "box", "scroll", "text", "button", "input", "inputSubmit", "spacer", "image", "imageOnError", "video", "popover", "styleOf", "kids",
   "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle"
 ]);
 const DOM_HELPERS = new Set(["rgb", "rgba", "hexColor"]);
@@ -333,6 +333,15 @@ export class Lowerer {
         [style, keyExpr, label, this.requireString(a.get("onClick"), open, "onClick handler")]);
     }
     if (tag === "field") {
+      const onSubmit = a.get("onSubmit");
+      if (onSubmit !== undefined) {
+        return f.createCallExpression(this.useElement("inputSubmit"), undefined,
+          [style, keyExpr,
+           this.requireString(a.get("value"), open, "value"),
+           this.attrValue(a.get("placeholder")) ?? f.createStringLiteral(""),
+           this.requireString(a.get("onInput"), open, "onInput handler"),
+           this.requireString(onSubmit, open, "onSubmit handler")]);
+      }
       return f.createCallExpression(this.useElement("input"), undefined,
         [style, keyExpr,
          this.requireString(a.get("value"), open, "value"),

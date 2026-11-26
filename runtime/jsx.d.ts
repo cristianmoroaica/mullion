@@ -98,6 +98,8 @@ interface FieldProps extends BaseProps {
   value: string;
   placeholder?: string;
   onInput: (value: string) => void;
+  /** Called when Return is pressed while the field has focus. */
+  onSubmit?: () => void;
 }
 
 /** Scroll offset is carried across renders by key. */

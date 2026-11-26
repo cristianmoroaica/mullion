@@ -408,6 +408,11 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
   if (focused < 0) return;
   const node = t.node(focused);
 
+  if (key === KEY_RETURN && node.onSubmit >= 0) {
+    t.submitHandlers[node.onSubmit]!();
+    out.redraw = true;
+    return;
+  }
   if (key === KEY_RETURN && node.onClick >= 0) {
     t.clickHandlers[node.onClick]!();
     out.redraw = true;

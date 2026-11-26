@@ -97,6 +97,14 @@ export function button(style: Style, key: string, label: string, onClick: () => 
 
 export function input(style: Style, key: string, value: string, placeholder: string,
                       onInput: (value: string) => void): number {
+  return inputSubmit(style, key, value, placeholder, onInput, null);
+}
+
+/** A field whose Return key calls `onSubmit`. Kept apart from `onClick`, which a
+ *  mouse click also fires: clicking into the field must never submit it. */
+export function inputSubmit(style: Style, key: string, value: string, placeholder: string,
+                            onInput: (value: string) => void,
+                            onSubmit: (() => void) | null): number {
   const t = current;
   const id = t.create(TAG_INPUT, style);
   // The node's `text` is what gets painted and what backspace edits, so an empty
@@ -105,6 +113,7 @@ export function input(style: Style, key: string, value: string, placeholder: str
   t.node(id).value = value;
   attach(id, key, []);
   t.onInput(id, onInput);
+  if (onSubmit !== null) t.onSubmit(id, onSubmit);
   return id;
 }
 

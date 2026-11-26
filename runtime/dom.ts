@@ -167,6 +167,7 @@ export class Node {
 
   onClick: number = -1;      // index into Tree.clickHandlers, -1 for none
   onInput: number = -1;      // index into Tree.inputHandlers
+  onSubmit: number = -1;     // index into Tree.submitHandlers (Return in a field)
   focusable: boolean = false;
 
   /** Native image handle for TAG_IMAGE, -1 before it has been resolved. */
@@ -200,6 +201,7 @@ export class Tree {
   clickHandlers: (() => void)[] = [];
   inputHandlers: ((value: string) => void)[] = [];
   dismissHandlers: (() => void)[] = [];
+  submitHandlers: (() => void)[] = [];
   root: number = -1;
 
   create(tag: number, style: Style): number {
@@ -231,6 +233,11 @@ export class Tree {
     this.node(id).focusable = true;
   }
 
+  onSubmit(id: number, fn: () => void): void {
+    this.submitHandlers.push(fn);
+    this.node(id).onSubmit = this.submitHandlers.length - 1;
+  }
+
   onDismiss(id: number, fn: () => void): void {
     this.dismissHandlers.push(fn);
     this.node(id).onDismiss = this.dismissHandlers.length - 1;
@@ -243,6 +250,7 @@ export class Tree {
     this.clickHandlers = [];
     this.inputHandlers = [];
     this.dismissHandlers = [];
+    this.submitHandlers = [];
     this.root = -1;
   }
 }

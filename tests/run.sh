@@ -44,6 +44,10 @@ echo "placeholder"
 bash tests/placeholder.sh || status=1
 
 echo
+echo "submit"
+bash tests/submit.sh || status=1
+
+echo
 echo "heap"
 ./tests/heap.sh || status=1
 
