@@ -197,8 +197,9 @@ class Wrapped {
 const WRAP_CACHE = 8192;
 let wrapsNow = new Map<string, Wrapped>();
 let wrapsBefore = new Map<string, Wrapped>();
-// The narrowest a text can be: its widest unbreakable run. Asked only on the
-// shrink path, but there for every bubble of a chat, word by word.
+// The narrowest a text can be: its widest unbreakable run, up to LONG_RUN_EM
+// font sizes. Asked only on the shrink path, but there for every bubble of a
+// chat, word by word.
 let narrowNow = new Map<string, number>();
 let narrowBefore = new Map<string, number>();
 
@@ -224,6 +225,12 @@ function wrapped(text: string, size: number, bold: boolean, maxW: number): Wrapp
   return found;
 }
 
+// A run longer than this many font sizes is not a word but a link, a hash or a
+// code, and `wrap` breaks it inside anyway when its line is too narrow; held
+// whole, one pasted link would make its message, and every row beside it,
+// wider than the window. Real words stay under it, so they never break.
+const LONG_RUN_EM = 16;
+
 function narrowest(text: string, size: number, bold: boolean): number {
   const key = fontKey(size, bold) + "\u0001" + text;
   const now = narrowNow.get(key);
@@ -244,7 +251,7 @@ function narrowest(text: string, size: number, bold: boolean): number {
       }
       start = i + 1;
     }
-    found = widest;
+    found = Math.min(widest, LONG_RUN_EM * size);
   }
   narrowNow.set(key, found);
   return found;
@@ -314,8 +321,8 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   }
   if (inFlow > 1) mainSum += s.gap * (inFlow - 1);
   if (s.direction === DIR_ROW) {
-    const fieldH = rowFieldHeight(t, n, innerAvailW, innerAvailH);
-    if (fieldH > crossMax) crossMax = fieldH;
+    const narrowedH = rowNarrowedHeight(t, n, innerAvailW, innerAvailH);
+    if (narrowedH > crossMax) crossMax = narrowedH;
   }
 
   if (s.direction === DIR_ROW) {
@@ -325,34 +332,30 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   }
 }
 
-/** The height of the tallest multi-line field among a row's children, once
- *  each is wrapped at the width the row will give it; 0 if it has none.
+/** The height of the tallest child a row narrows, once each is measured again
+ *  at the width the row will give it; 0 if it narrows none.
  *
  *  A row's children are first measured against the row's whole width, and a
- *  row's height comes from that. For read-only text the difference from the
- *  final wrap is tolerated; for a field that grows as it is typed into it is
- *  the whole point, since the field sits beside buttons and is far narrower
- *  than the row. Only such fields are measured again here: doing it for every
- *  child would re-measure each subtree once per level of nesting. */
-function rowFieldHeight(t: Tree, n: Node, innerAvailW: number, innerAvailH: number): number {
+ *  row's height comes from that. A child that ends up narrower -- a message's
+ *  text beside its avatar, a field beside its buttons -- wraps to more lines
+ *  than that first measure counted, and without this its last lines spill
+ *  over whatever comes below the row. The second measure is at the width the
+ *  child is arranged at, so arrange finds it already done. */
+function rowNarrowedHeight(t: Tree, n: Node, innerAvailW: number, innerAvailH: number): number {
   const all = n.children;
-  let any = false;
-  for (let i = 0; i < all.length; i++) {
-    const kn = t.node(all[i]!);
-    if (kn.tag === TAG_INPUT && kn.style.maxLines > 1 && kn.style.width === AUTO &&
-        kn.style.position !== POS_ABSOLUTE) any = true;
-  }
-  if (!any) return 0;
   const kids: number[] = [];
   for (let i = 0; i < all.length; i++) {
     if (t.node(all[i]!).style.position !== POS_ABSOLUTE) kids.push(all[i]!);
   }
+  if (kids.length < 2) return 0;
   const sizes = mainSizes(t, n, kids, true, innerAvailW);
   let tallest = 0;
   for (let i = 0; i < kids.length; i++) {
     const kn = t.node(kids[i]!);
     const ks = kn.style;
-    if (kn.tag !== TAG_INPUT || ks.maxLines <= 1 || ks.width !== AUTO) continue;
+    if (ks.width !== AUTO || sizes[i]! >= innerAvailW) continue;
+    // Content that already fits the narrower width wraps exactly as before.
+    if (kn.contentW + ks.padLeft + ks.padRight <= sizes[i]!) continue;
     measure(t, kids[i]!, sizes[i]!, innerAvailH);
     const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
     if (kh > tallest) tallest = kh;

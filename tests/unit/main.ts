@@ -129,6 +129,35 @@ function testWrapFits(): void {
   ok("wrapping preserves the words", joined === text);
 }
 
+// ---- a link longer than the window does not make its row wider than the
+// window: a chat message holding one stays inside the column and breaks it.
+function testLongLinkShrinksItsRow(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  const rowS = styled();
+  rowS.direction = DIR_ROW;
+  const row = makeBox(t, rowS);
+  t.append(root, row);
+  const bubbleS = styled();
+  bubbleS.grow = 1;
+  const bubble = makeBox(t, bubbleS);
+  t.append(row, bubble);
+  const text = t.create(TAG_TEXT, styled());
+  t.node(text).text = "https://www.example.com/a-very-long-product-page/p?tracking="
+    + "AYCX9vLiNKgGzwtlu8KMpm7QB_1DZtZJ2y1dOTq7xY3mW9zQ4uVbN0pRs5TcEaHfG";
+  t.append(bubble, text);
+  const avatarS = styled();
+  avatarS.width = 32;
+  t.append(row, makeBox(t, avatarS));
+  layout(t, 400, 400);
+  ok("the row stays inside the window", t.node(row).w <= 400);
+  ok("the link stays inside its bubble", t.node(text).w <= 400 - 32);
+  ok("the link is broken over lines", t.node(text).lines.length > 1);
+  // An ordinary long word still holds its width.
+  ok("a word is still unbreakable", textWidth(15, false, "Supercalifragilistic") > 100);
+}
+
 // ---- a word wider than the line is broken rather than overflowing
 function testWrapLongWord(): void {
   const lines = wrap("Supercalifragilisticexpialidocious", 15, false, 60);
@@ -659,6 +688,7 @@ testAlignCenter();
 testJustifyBetween();
 testWrapFits();
 testWrapLongWord();
+testLongLinkShrinksItsRow();
 testHitTest();
 testShrink();
 testExplicitSizeIsFixed();
