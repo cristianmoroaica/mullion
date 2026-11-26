@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rich text, driven: span clicks on left- and right-aligned wrapped text, the
-# hover key over a link, selection by drag, span colours and the secondary
+# hover key over a link, what the pointer is over, selection by drag, span colours and the secondary
 # button reaching the nearest handler.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +28,7 @@ drive() {
   (cd "$test_root" && SDL_VIDEODRIVER=offscreen MULLION_DRIVE="$1" MULLION_EXIT_AFTER=20 \
     timeout 60 "$APP" 2>/dev/null)
 }
-events() { echo "$1" | grep -v '^frame ' | tr '\n' ';'; }
+events() { echo "$1" | grep -v -e '^frame ' -e '^over ' | tr '\n' ';'; }
 lastframe() { echo "$1" | grep '^frame ' | tail -1; }
 # Mean of one channel over a rectangle, 0..255.
 mean() { magick "$1" -crop "$2" +repage -format "%[fx:round(255*mean.$3)]" info: 2>/dev/null; }
@@ -43,6 +43,11 @@ check "a press on a link reaches its span; beside it, nothing" "$(events "$out")
 out=$(drive "move:60,78|resize:320,240|move:15,58|resize:320,240")
 check "hovering a link names the span, off it the hover clears" \
   "$(echo "$out" | grep '^frame ' | sed 's/.*hover=//' | uniq | tr '\n' ';')" ";left#0;;"
+
+out=$(drive "move:100,25|resize:320,240|move:30,58|resize:320,240|move:60,78|resize:320,240|move:200,225|resize:320,240")
+# The first frames come before any move, with the pointer at 0,0: on the root only.
+check "hovering names every keyed node under the pointer, not just what is clickable" \
+  "$(echo "$out" | grep '^over ' | sed 's/^over //' | uniq | tr '\n' ';')" ";+root;row+root;left+root;+root;"
 
 out=$(drive "rclick:100,25|rclick:30,58|rclick:250,141|rclick:200,220")
 check "the secondary button reaches the nearest handler only" "$(events "$out")" "context row;context left;"

@@ -13,6 +13,11 @@ export class Input {
   mouseX: number = 0;
   mouseY: number = 0;
   hoverKey: string = "";
+  /** Keys of every keyed node under the pointer, innermost first, as
+   *  "|a|b|": what `hovering` reads. */
+  hoverTrail: string = "";
+  /** The pointer has left the window. */
+  pointerOut: boolean = false;
   focusKey: string = "";
   pressedKey: string = "";
   /** The span of a rich text that was pressed, or -1: it is clicked when the
@@ -59,6 +64,34 @@ export function hasSelection(io: Input): boolean { return io.caret !== io.anchor
 /** Live pointer and focus state. Lives here rather than in the loop so the
  *  painter can read focus without importing the loop that drives it. */
 export const input = new Input();
+
+/** Whether the pointer is over the node keyed `key` or anything inside it,
+ *  as of the last frame laid out or pointer move. */
+export function hovering(key: string): boolean {
+  return input.hoverTrail.indexOf("|" + key + "|") >= 0;
+}
+
+function trailAt(t: Tree, io: Input): string {
+  if (io.pointerOut || t.root < 0) return "";
+  let cur = hitTop(t, io.mouseX, io.mouseY);
+  let trail = "";
+  while (cur >= 0) {
+    const key = t.node(cur).key;
+    if (key.length > 0) trail = trail + "|" + key;
+    cur = t.node(cur).parent;
+  }
+  return trail.length > 0 ? trail + "|" : "";
+}
+
+/** Works out again what is under the pointer, against a tree just laid out:
+ *  scrolling or new content moves things under a pointer that has not moved.
+ *  Returns whether it changed. */
+export function refreshHover(t: Tree, io: Input): boolean {
+  const trail = trailAt(t, io);
+  if (trail === io.hoverTrail) return false;
+  io.hoverTrail = trail;
+  return true;
+}
 
 /** Deepest node containing the point, respecting scroll offsets and clipping. */
 export function hitTest(t: Tree, id: number, px: number, py: number, offsetY: number): number {
@@ -478,7 +511,9 @@ export function mouseUp(t: Tree, io: Input, out: Dispatch, x: number, y: number)
 
 export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: number): void {
   io.mouseX = x; io.mouseY = y;
+  io.pointerOut = false;
   if (t.root < 0) return;
+  if (refreshHover(t, io)) out.redraw = true;
 
   if (io.selecting) {
     const focused = findByKey(t, io.focusKey);

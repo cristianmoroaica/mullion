@@ -20,6 +20,8 @@ import {
   mouseMove,
   mouseUp,
   contextPress,
+  hovering,
+  refreshHover,
   textInput as dispatchTextInput,
   wheel
 } from "./events.js";
@@ -275,7 +277,7 @@ export function invalidateAll(): void {
 /** Live pointer and focus state, re-exported so an app can style hover, pressed
  *  and focused controls — the equivalent of :hover and :focus, resolved in the
  *  app rather than in a stylesheet. */
-export { input };
+export { input, hovering };
 
 /** Give keyboard focus to the control with this key, as a click on it would,
  *  with the caret after the last character of its value. For an action that
@@ -399,6 +401,11 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
     previous = buildTree(w);
     settlePopovers(previous, w.tree, input);
   }
+  // A scroll or new content can put something else under a pointer that has
+  // not moved; what is drawn for "hovered" follows it in this same frame.
+  // It is built once more, and only once, so a hover style that moves the
+  // layout cannot keep a frame rebuilding.
+  if (refreshHover(w.tree, input)) previous = buildTree(w);
   if (process.env["MULLION_DUMP"] !== undefined) dumpOverflow(w.tree, w.width);
   paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
   if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
@@ -540,6 +547,10 @@ export function runLoop(): void {
       else if (type === EV_MOUSE_LEAVE || type === EV_FOCUS_OUT) {
         if (type === EV_FOCUS_OUT) focusChanged(w, false);
         if (io.hoverKey.length > 0) { io.hoverKey = ""; out.redraw = true; }
+        if (type === EV_MOUSE_LEAVE) {
+          io.pointerOut = true;
+          if (io.hoverTrail.length > 0) { io.hoverTrail = ""; out.redraw = true; }
+        }
       }
       if (out.redraw) w.needsRedraw = true;
     };

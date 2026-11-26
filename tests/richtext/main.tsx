@@ -1,10 +1,11 @@
 // Rich text, driven: a text with a link and a mention span, selectable and
 // wrapping, left- and right-aligned, inside a row that answers the secondary
 // button. Every frame prints focus, selection and hover; span clicks and
-// secondary presses print what they reached.
+// secondary presses print what they reached, and every frame what the pointer
+// is over.
 
 import { Config, run } from "../../runtime/app.js";
-import { input } from "../../runtime/events.js";
+import { hovering, input } from "../../runtime/events.js";
 import { TextSpan } from "../../runtime/dom.js";
 
 // "go " then a link, then a mention: the link starts at 3.
@@ -29,8 +30,11 @@ function rightSpans(): TextSpan[] {
 function render(): number {
   console.log("frame focus=" + input.focusKey + " sel=" + String(input.anchor) + "-" +
               String(input.caret) + " hover=" + input.hoverKey);
+  // What the pointer is over, keyed ancestors included, clickable or not.
+  console.log("over " + (hovering("row") ? "row" : "") + (hovering("left") ? "left" : "") +
+              (hovering("root") ? "+root" : ""));
   return (
-    <box style={{ background: "#000000", padding: 10, gap: 10 }}>
+    <box key="root" style={{ background: "#000000", padding: 10, gap: 10 }}>
       <row key="row" onContextMenu={() => console.log("context row")}
            style={{ background: "#202020", height: 30 }}>
         <text style={{ color: "#c0c0c0", fontSize: 16 }}>a row</text>
