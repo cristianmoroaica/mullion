@@ -82,6 +82,7 @@ declare function muImageClose(img: number): number;
 declare function muImageCount(): number;
 
 declare function muMediaOpen(win: number, path: string): number;
+declare function muMediaProbe(win: number, path: string): number;
 declare function muMediaPoll(m: number): number;
 declare function muMediaState(m: number): number;
 declare function muMediaPlay(m: number): number;
@@ -363,6 +364,9 @@ export const MEDIA_FAILED = -1;
  *  handle, or the negative code saying why not (ERR_FULL: every player slot
  *  is taken). What the file turns out to be arrives through `mediaPoll`. */
 export function mediaOpen(win: number, path: string): number { return muMediaOpen(win, path); }
+/** Open a file only to measure it: length and waveform, with no sound device
+ *  and no picture. The handle is otherwise a player's. */
+export function mediaProbe(win: number, path: string): number { return muMediaProbe(win, path); }
 /** Serve the player's pending work: stream info, frames, the end, a failure.
  *  Returns whether anything visible changed. */
 export function mediaPoll(m: number): boolean { return check(muMediaPoll(m), "media poll") !== 0; }

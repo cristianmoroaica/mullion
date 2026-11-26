@@ -432,6 +432,7 @@
       "returns": "i32"
     },
     { "name": "muMediaOpen", "symbol": "mu_media_open", "params": ["i32", "string"], "returns": "i32" },
+    { "name": "muMediaProbe", "symbol": "mu_media_probe", "params": ["i32", "string"], "returns": "i32" },
     { "name": "muMediaPoll", "symbol": "mu_media_poll", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaState", "symbol": "mu_media_state", "params": ["i32"], "returns": "i32" },
     { "name": "muMediaPlay", "symbol": "mu_media_play", "params": ["i32"], "returns": "i32" },

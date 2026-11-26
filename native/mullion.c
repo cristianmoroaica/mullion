@@ -11,6 +11,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <locale.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <string.h>
@@ -1435,7 +1436,11 @@ static int media_wave_thread(void *data) {
   int failure_code = 0;
   int cancelled = 0;
 
-  int rc = avformat_open_input(&format, m->path, NULL, NULL);
+  // Like the player: this file and nothing it may point to elsewhere.
+  AVDictionary *open_opts = NULL;
+  av_dict_set(&open_opts, "protocol_whitelist", "file", 0);
+  int rc = avformat_open_input(&format, m->path, NULL, &open_opts);
+  av_dict_free(&open_opts);
   if (rc < 0) { failed = "waveform open"; failure_code = rc; goto done; }
   rc = avformat_find_stream_info(format, NULL);
   if (rc < 0) { failed = "waveform stream info"; failure_code = rc; goto done; }
@@ -1638,7 +1643,7 @@ static void media_release(MuMedia *m) {
 // `mu_media_play` begins, and a play requested before the streams are known
 // starts as soon as they are. The demuxer's read-ahead is capped so a long
 // file never grows the process with it.
-int mu_media_open(int win, const uint8_t *path, size_t len) {
+static int media_open_with(int win, const uint8_t *path, size_t len, int probe) {
   MuWin *ws = win_of(win);
   if (!ws) return MU_ERR_HANDLE;
   if (!g_media_event) return MU_ERR_INIT;
@@ -1651,6 +1656,11 @@ int mu_media_open(int win, const uint8_t *path, size_t len) {
   if (slot < 0) return MU_ERR_FULL;
   MuMedia *m = &g_media[slot];
 
+  // libmpv refuses to start unless numbers are formatted the C way, and a
+  // desktop library loaded earlier (the tray's toolkit, a file chooser) may
+  // have switched the process to the user's locale. Nothing here formats
+  // numbers for people through the C library, so the C form is safe to keep.
+  setlocale(LC_NUMERIC, "C");
   mpv_handle *h = mpv_create();
   if (!h) return MU_ERR_PLATFORM;
   mpv_set_option_string(h, "vo", "libmpv");
@@ -1660,9 +1670,23 @@ int mu_media_open(int win, const uint8_t *path, size_t len) {
   mpv_set_option_string(h, "idle", "yes");
   mpv_set_option_string(h, "terminal", "no");
   mpv_set_option_string(h, "audio-display", "no");       // cover art is not a video track
+  // The file may have come from someone else, and it is only ever one local
+  // media file. So: FFmpeg's demuxers only (no playlists or edit lists that
+  // name other things to open), nothing but local files underneath them, no
+  // references followed out of the file, no network helpers, and no
+  // neighbouring files picked up by name.
+  mpv_set_option_string(h, "demuxer", "lavf");
+  mpv_set_option_string(h, "demuxer-lavf-o", "protocol_whitelist=[file]");
+  mpv_set_option_string(h, "access-references", "no");
+  mpv_set_option_string(h, "load-unsafe-playlists", "no");
+  mpv_set_option_string(h, "ytdl", "no");
+  mpv_set_option_string(h, "sub-auto", "no");
+  mpv_set_option_string(h, "audio-file-auto", "no");
+  mpv_set_option_string(h, "cover-art-auto", "no");
   mpv_set_option_string(h, "demuxer-max-bytes", "33554432");
   mpv_set_option_string(h, "demuxer-max-back-bytes", "8388608");
-  if (getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
+  if (probe || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
+  if (probe) mpv_set_option_string(h, "vid", "no");
   mpv_request_log_messages(h, "no");
   if (mpv_initialize(h) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
 
@@ -1687,6 +1711,18 @@ int mu_media_open(int win, const uint8_t *path, size_t len) {
   const char *cmd[] = { "loadfile", buf, NULL };
   if (mpv_command(h, cmd) < 0) { media_release(m); return MU_ERR_PLATFORM; }
   return mu_pack(slot, m->gen);
+}
+
+int mu_media_open(int win, const uint8_t *path, size_t len) {
+  return media_open_with(win, path, len, 0);
+}
+
+// Open a file only to learn about it: its length and, on request, its
+// waveform. Nothing reaches the sound device and no picture is decoded, so a
+// list of recordings can be measured without a stream appearing in the
+// desktop's mixer for each one. Everything else is a player's.
+int mu_media_probe(int win, const uint8_t *path, size_t len) {
+  return media_open_with(win, path, len, 1);
 }
 
 int mu_media_poll(int media) {

@@ -9,7 +9,7 @@ import { init, quit, windowCreate, windowDestroy, clear, capture, nowMs, pumpEve
 import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
   mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
-  mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaProbe, mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
   mediaState, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
   mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "../../runtime/native.js";
@@ -181,6 +181,28 @@ ok("ready waveform has no error", mediaWaveformError(shaped) === "", mediaWavefo
 mediaClose(shaped);
 ok("waveform access after disposal is stale", mediaWaveformState(shaped) === ERR_HANDLE, "");
 
+// --- a probe measures a file without playing it: the length and the waveform
+// arrive, and a video's picture is never decoded.
+const probed = mediaProbe(win, at("wave.ogg"));
+ok("a probe opens", probed > 0, String(probed));
+ok("a probe learns the streams", until(probed, () => mediaState(probed) === MEDIA_PAUSED, 5000),
+   mediaError(probed));
+ok("a probe reports the length", near(mediaDurationMs(probed), 2000, 150),
+   String(mediaDurationMs(probed)));
+ok("a probe's waveform analysis starts", mediaWaveformStart(probed, 20) === 0, "");
+ok("a probe's waveform becomes ready", until(probed, () => mediaWaveformState(probed) === 2, 5000),
+   mediaWaveformError(probed));
+ok("a probe's waveform has the requested bins", mediaWaveformCount(probed) === 20,
+   String(mediaWaveformCount(probed)));
+mediaClose(probed);
+const probedClip = mediaProbe(win, at("clip.mp4"));
+ok("a probed video learns the streams",
+   until(probedClip, () => mediaState(probedClip) === MEDIA_PAUSED, 5000), mediaError(probedClip));
+ok("a probed video decodes no picture",
+   mediaWidth(probedClip) === 0 && mediaFrames(probedClip) === 0,
+   String(mediaWidth(probedClip)) + " " + String(mediaFrames(probedClip)));
+mediaClose(probedClip);
+
 const mp3 = mediaOpen(win, at("tone.mp3"));
 ok("mp3 loads", until(mp3, () => mediaState(mp3) === MEDIA_PAUSED, 5000), mediaError(mp3));
 ok("mp3 duration is the file's", near(mediaDurationMs(mp3), 1500, 120), String(mediaDurationMs(mp3)));
@@ -199,6 +221,17 @@ const text = mediaOpen(win, at("notmedia.txt"));
 ok("a file that is not media fails", until(text, () => mediaState(text) === MEDIA_FAILED, 5000), String(mediaState(text)));
 ok("and says the format is not recognised", mediaError(text).indexOf("format") >= 0, mediaError(text));
 mediaClose(text);
+
+// A file is played as itself and never as a list of other things to open: a
+// playlist naming a real clip must not start that clip.
+const list = mediaOpen(win, at("list.m3u"));
+ok("a playlist is not followed", until(list, () => mediaState(list) === MEDIA_FAILED, 5000),
+   String(mediaState(list)));
+ok("and nothing of the clip it names is loaded", mediaDurationMs(list) === 0 && mediaWidth(list) === 0,
+   String(mediaDurationMs(list)));
+ok("its waveform is refused too", mediaWaveformStart(list, 16) !== 0 ||
+   until(list, () => mediaWaveformState(list) === -1, 5000), String(mediaWaveformState(list)));
+mediaClose(list);
 
 // --- disposal and limits
 const cancelledWave = mediaOpen(win, at("clip.mp4"));

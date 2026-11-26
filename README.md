@@ -352,6 +352,10 @@ playing, ended, failed), `onReady`, `onEnded`, `onError` and `dispose()`.
 `requestWaveform(bins)` asynchronously asks for 8 through 256 normalized peak
 bins; `waveform()`, `waveformState()`, `waveformError()`, `onWaveform` and
 `onWaveformError` expose the independent result without making playback fail.
+`probe(path)` opens a file only to measure it -- `duration()` and the waveform
+-- with no sound device and no picture, for showing a recording's shape before
+it is played. A file is opened as itself only: playlists and references to
+other files or to the network are not followed.
 Playback rate is adjustable from 0.25x through 4x and remains in effect across
 pause, seek and replay. A `<video player={p}>`
 element draws the picture, laid out like an image -- the frame's own size

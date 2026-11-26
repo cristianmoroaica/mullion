@@ -12,7 +12,7 @@
 import {
   MEDIA_ENDED, MEDIA_FAILED, MEDIA_LOADING, MEDIA_PAUSED, MEDIA_PLAYING,
   errorName, mediaClose, mediaDurationMs, mediaError, mediaHeight, mediaOpen, mediaPause,
-  mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaPlay, mediaPoll, mediaProbe, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
   mediaState, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
   mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "./native.js";
@@ -60,6 +60,8 @@ export class Player {
   waveFailure: string = "";
   failure: string = "";
   closed: boolean = false;
+  /** Opened by `probe`: measured, never heard or shown. */
+  silent: boolean = false;
 
   constructor(path: string) { this.path = path; }
 
@@ -169,7 +171,7 @@ export function useMediaWindow(win: number): void {
 }
 
 function tryOpen(p: Player): void {
-  const h = mediaOpen(mediaWindow, p.path);
+  const h = p.silent ? mediaProbe(mediaWindow, p.path) : mediaOpen(mediaWindow, p.path);
   if (h > 0) {
     p.handle = h;
     if (p.wantedRate !== 1) mediaSetRate(h, Math.round(p.wantedRate * 1000));
@@ -189,6 +191,18 @@ function tryOpen(p: Player): void {
  *  message with a note on it rather than a crash. */
 export function open(path: string): Player {
   const p = new Player(path);
+  players.push(p);
+  if (mediaWindow > 0) tryOpen(p);
+  return p;
+}
+
+/** Open `path` only to measure it: `duration()` once ready and, on request,
+ *  the waveform. A probe never reaches the sound device and decodes no
+ *  picture, so a list of recordings can show their shape before any of them
+ *  is played. Dispose it when the numbers are in. */
+export function probe(path: string): Player {
+  const p = new Player(path);
+  p.silent = true;
   players.push(p);
   if (mediaWindow > 0) tryOpen(p);
   return p;

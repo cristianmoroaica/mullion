@@ -26,6 +26,7 @@ ffmpeg -v error -y \
   -filter_complex '[0:a]volume=0.02[quiet];[1:a]volume=0.9[loud];[quiet][loud]concat=n=2:v=0:a=1[out]' \
   -map '[out]' -c:a libvorbis "$dir/wave.ogg"
 printf 'this is not a media file\n' > "$dir/notmedia.txt"
+printf '#EXTM3U\n%s\n' "$dir/clip.mp4" > "$dir/list.m3u"
 
 status=0
 SDL_VIDEODRIVER=offscreen MULLION_MEDIA_TEST=1 MULLION_MEDIA_DIR="$dir" timeout 120 ./out/media || status=1
