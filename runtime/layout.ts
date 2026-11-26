@@ -83,6 +83,95 @@ export function wrap(text: string, size: number, bold: boolean, maxW: number): s
   return out;
 }
 
+/** Break a field's value into lines that fit `maxW`, losing no character:
+ *  line i is `text` from `starts[i]` up to `starts[i + 1]`, less the newline
+ *  that ended it. `wrap` cannot serve a field because it drops the space or
+ *  newline it breaks at, and a caret has to be able to stand on either side of
+ *  every character. A space a line breaks at stays on the end of that line,
+ *  where it is not seen. `starts` is filled in step with the returned lines. */
+export function wrapField(text: string, size: number, bold: boolean, maxW: number,
+                          starts: number[]): string[] {
+  wrapCalls++;
+  wrapChars += text.length;
+  const out: string[] = [];
+  let pStart = 0;
+  while (true) {
+    const nl = text.indexOf("\n", pStart);
+    const pEnd = nl < 0 ? text.length : nl;
+    let ls = pStart;
+    while (true) {
+      wrapMeasures++;
+      if (maxW <= 0 || width(size, bold, text.substring(ls, pEnd)) <= maxW) {
+        starts.push(ls);
+        out.push(text.substring(ls, pEnd));
+        break;
+      }
+      // The furthest space the line can end at.
+      let end = ls;
+      let from = ls;
+      while (true) {
+        const sp = text.indexOf(" ", from);
+        if (sp < 0 || sp >= pEnd) break;
+        wrapMeasures++;
+        if (width(size, bold, text.substring(ls, sp)) > maxW) break;
+        end = sp + 1;
+        from = sp + 1;
+      }
+      if (end === ls) {
+        // The first word alone is too wide: break inside it.
+        end = ls + 1;
+        while (end < pEnd) {
+          wrapMeasures++;
+          if (width(size, bold, text.substring(ls, end + 1)) > maxW) break;
+          end++;
+        }
+      }
+      starts.push(ls);
+      out.push(text.substring(ls, end));
+      ls = end;
+      // Only spaces were left over; they hang on the line just made.
+      if (ls >= pEnd) break;
+    }
+    if (nl < 0) break;
+    pStart = nl + 1;
+  }
+  wrapLines += out.length;
+  return out;
+}
+
+/** How many lines a field shows: all of them up to its `maxLines`. */
+export function fieldRows(n: Node): number {
+  const max = n.style.maxLines > 1 ? n.style.maxLines : 1;
+  return n.lines.length > max ? max : (n.lines.length === 0 ? 1 : n.lines.length);
+}
+
+/** A field is wrapped afresh every time: its text is short and changes with
+ *  every key, and its lines carry offsets the reuse cache does not hold. */
+function measureField(n: Node, innerAvailW: number): void {
+  const s = n.style;
+  const starts: number[] = [];
+  let lines: string[];
+  if (n.value.length === 0) {
+    // The placeholder is a hint, not content: it gets one line and never
+    // makes the field taller.
+    const hint = wrap(n.text, s.fontSize, s.bold, innerAvailW);
+    lines = [hint.length === 0 ? "" : hint[0]!];
+    starts.push(0);
+  } else {
+    lines = wrapField(n.value, s.fontSize, s.bold, innerAvailW, starts);
+  }
+  let widest = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const w = width(s.fontSize, s.bold, lines[i]!);
+    if (w > widest) widest = w;
+  }
+  n.wrapW = innerAvailW;
+  n.lines = lines;
+  n.lineStarts = starts;
+  n.contentW = widest;
+  n.contentH = lineHeight(s.fontSize, s.bold) * fieldRows(n);
+}
+
 // The tree from the previous frame, consulted for wrapped text.
 //
 // Wrapping is by far the most expensive thing layout does: it measures a
@@ -138,7 +227,8 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   const innerAvailW = (s.width === AUTO ? availW : s.width) - s.padLeft - s.padRight;
   const innerAvailH = (s.height === AUTO ? availH : s.height) - s.padTop - s.padBottom;
 
-  if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON || n.tag === TAG_INPUT) {
+  if (n.tag === TAG_INPUT) { measureField(n, innerAvailW); return; }
+  if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON) {
     if (reuseText(n, id, innerAvailW)) return;
     const fresh = wrap(n.text, s.fontSize, s.bold, innerAvailW);
     let widest = 0;
@@ -184,12 +274,51 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
     }
   }
   if (inFlow > 1) mainSum += s.gap * (inFlow - 1);
+  if (s.direction === DIR_ROW) {
+    const fieldH = rowFieldHeight(t, n, innerAvailW, innerAvailH);
+    if (fieldH > crossMax) crossMax = fieldH;
+  }
 
   if (s.direction === DIR_ROW) {
     n.contentW = mainSum; n.contentH = crossMax;
   } else {
     n.contentW = crossMax; n.contentH = mainSum;
   }
+}
+
+/** The height of the tallest multi-line field among a row's children, once
+ *  each is wrapped at the width the row will give it; 0 if it has none.
+ *
+ *  A row's children are first measured against the row's whole width, and a
+ *  row's height comes from that. For read-only text the difference from the
+ *  final wrap is tolerated; for a field that grows as it is typed into it is
+ *  the whole point, since the field sits beside buttons and is far narrower
+ *  than the row. Only such fields are measured again here: doing it for every
+ *  child would re-measure each subtree once per level of nesting. */
+function rowFieldHeight(t: Tree, n: Node, innerAvailW: number, innerAvailH: number): number {
+  const all = n.children;
+  let any = false;
+  for (let i = 0; i < all.length; i++) {
+    const kn = t.node(all[i]!);
+    if (kn.tag === TAG_INPUT && kn.style.maxLines > 1 && kn.style.width === AUTO &&
+        kn.style.position !== POS_ABSOLUTE) any = true;
+  }
+  if (!any) return 0;
+  const kids: number[] = [];
+  for (let i = 0; i < all.length; i++) {
+    if (t.node(all[i]!).style.position !== POS_ABSOLUTE) kids.push(all[i]!);
+  }
+  const sizes = mainSizes(t, n, kids, true, innerAvailW);
+  let tallest = 0;
+  for (let i = 0; i < kids.length; i++) {
+    const kn = t.node(kids[i]!);
+    const ks = kn.style;
+    if (kn.tag !== TAG_INPUT || ks.maxLines <= 1 || ks.width !== AUTO) continue;
+    measure(t, kids[i]!, sizes[i]!, innerAvailH);
+    const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
+    if (kh > tallest) tallest = kh;
+  }
+  return tallest;
 }
 
 /** The narrowest this subtree can be without its text overflowing: CSS's
@@ -281,29 +410,16 @@ export function minContentH(t: Tree, id: number): number {
   return sum;
 }
 
-/** Top-down pass. Assigns the final rect of every node in the subtree. */
-export function arrange(t: Tree, id: number, x: number, y: number, w: number, h: number): void {
-  const n = t.node(id);
+/** What `mainSizes` left over along the main axis: positive when the children
+ *  do not fill it, which `justify` then places. */
+let mainFree = 0;
+
+/** The size each in-flow child gets along its container's main axis: its own
+ *  size, shrunk if the children overflow, then grown by `grow` into what is
+ *  left. Shared by `arrange`, which places children with it, and by `measure`,
+ *  which needs a field's final width to know how tall the field will be. */
+function mainSizes(t: Tree, n: Node, kids: number[], row: boolean, innerMain: number): number[] {
   const s = n.style;
-  n.x = x; n.y = y; n.w = w; n.h = h;
-
-  const all = n.children;
-  const kids: number[] = [];
-  let hasAbsolute = false;
-  for (let i = 0; i < all.length; i++) {
-    if (t.node(all[i]!).style.position === POS_ABSOLUTE) { hasAbsolute = true; continue; }
-    kids.push(all[i]!);
-  }
-  if (kids.length === 0 && !hasAbsolute) return;
-
-  const innerX = x + s.padLeft;
-  const innerY = y + s.padTop;
-  const innerW = w - s.padLeft - s.padRight;
-  const innerH = h - s.padTop - s.padBottom;
-  const row = s.direction === DIR_ROW;
-  const innerMain = row ? innerW : innerH;
-  const innerCross = row ? innerH : innerW;
-
   // Base sizes along the main axis, then distribute the slack by `grow`.
   const base: number[] = [];
   let used = 0;
@@ -410,6 +526,36 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
     }
     free = 0;
   }
+
+  mainFree = free;
+  return base;
+}
+
+/** Top-down pass. Assigns the final rect of every node in the subtree. */
+export function arrange(t: Tree, id: number, x: number, y: number, w: number, h: number): void {
+  const n = t.node(id);
+  const s = n.style;
+  n.x = x; n.y = y; n.w = w; n.h = h;
+
+  const all = n.children;
+  const kids: number[] = [];
+  let hasAbsolute = false;
+  for (let i = 0; i < all.length; i++) {
+    if (t.node(all[i]!).style.position === POS_ABSOLUTE) { hasAbsolute = true; continue; }
+    kids.push(all[i]!);
+  }
+  if (kids.length === 0 && !hasAbsolute) return;
+
+  const innerX = x + s.padLeft;
+  const innerY = y + s.padTop;
+  const innerW = w - s.padLeft - s.padRight;
+  const innerH = h - s.padTop - s.padBottom;
+  const row = s.direction === DIR_ROW;
+  const innerMain = row ? innerW : innerH;
+  const innerCross = row ? innerH : innerW;
+
+  const base = mainSizes(t, n, kids, row, innerMain);
+  const free = mainFree;
 
   if (row) {
     // Children were measured against the container's whole inner width, because

@@ -17,7 +17,10 @@ import {
   TAG_VIDEO,
   Tree
 } from "./dom.js";
-import { caretText, hasSelection, input, selEnd, selStart } from "./events.js";
+import {
+  caretText, fieldFirstLine, fieldLineOf, hasSelection, input, selEnd, selStart
+} from "./events.js";
+import { fieldRows } from "./layout.js";
 import { get, lineHeight, width } from "./fonts.js";
 import {
   clear,
@@ -130,7 +133,56 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
     if (node.tag === TAG_SCROLL) childOffset = offsetY + node.scrollY;
   }
 
-  if (node.tag === TAG_TEXT || node.tag === TAG_BUTTON || node.tag === TAG_INPUT) {
+  if (node.tag === TAG_INPUT) {
+    // A field paints the lines it shows, with the selection and the caret on
+    // whichever of them they fall in.
+    const font = get(s.fontSize, s.bold);
+    const lh = lineHeight(s.fontSize, s.bold);
+    const rows = fieldRows(node);
+    const focusedHere = node.key === input.focusKey && node.key.length > 0;
+    const first = fieldFirstLine(input, node);
+    const len = node.value.length;
+    // An empty field paints its placeholder; draw it as a hint at reduced ink
+    // so it cannot be mistaken for something already typed.
+    const inkA = len === 0 ? Math.floor(s.color.a * 45 / 100) : s.color.a;
+    const caret = input.caret > len ? len : input.caret;
+    const a = selStart(input) > len ? len : selStart(input);
+    const b = selEnd(input) > len ? len : selEnd(input);
+    const caretLine = fieldLineOf(node, caret);
+    const tx = x + s.padLeft;
+    let ty = y + s.padTop;
+    if (rows === 1) {
+      const free = node.h - s.padTop - s.padBottom - lh;
+      if (free > 0) ty += Math.floor(free / 2);
+    }
+    for (let i = first; i < first + rows && i < node.lines.length; i++) {
+      const line = node.lines[i]!;
+      if (line.length > 0) {
+        drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(inkA));
+      }
+      if (focusedHere) {
+        const from = node.lineStarts[i]!;
+        const to = i + 1 < node.lineStarts.length ? node.lineStarts[i + 1]! : len;
+        if (len > 0 && a < b && a < to && b > from) {
+          const sa = (a > from ? a : from) - from;
+          const sb = (b < to ? b : to) - from;
+          const ax = tx + width(s.fontSize, s.bold, line.substring(0, sa));
+          let bx = tx + width(s.fontSize, s.bold, line.substring(0, sb));
+          // A selected line break has no glyph; give it a sliver to show in.
+          if (sb > line.length) bx += Math.floor(s.fontSize / 3);
+          fillRect(win, ax, ty, bx - ax, lh, 70, 110, 220, fade(90));
+        }
+        if (i === caretLine) {
+          // The caret does not blink: blinking needs a timer, and a timer would
+          // wake the loop for a screen that is otherwise not changing.
+          const within = len === 0 ? "" : line.substring(0, caret - from);
+          const caretX = tx + width(s.fontSize, s.bold, within);
+          fillRect(win, caretX + 1, ty + 1, 2, lh - 2, s.color.r, s.color.g, s.color.b, fade(220));
+        }
+      }
+      ty += lh;
+    }
+  } else if (node.tag === TAG_TEXT || node.tag === TAG_BUTTON) {
     const font = get(s.fontSize, s.bold);
     const lh = lineHeight(s.fontSize, s.bold);
     const innerW = node.w - s.padLeft - s.padRight;
@@ -149,15 +201,9 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       } else if (s.align === ALIGN_END) {
         tx += innerW - width(s.fontSize, s.bold, line);
       }
-      // An empty field paints its placeholder in `text`; draw it as a hint at
-      // reduced ink so it cannot be mistaken for something already typed.
-      const hint = node.tag === TAG_INPUT && node.value.length === 0;
-      const inkA = hint ? Math.floor(s.color.a * 45 / 100) : s.color.a;
-      drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(inkA));
+      drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(s.color.a));
 
-      // Selection highlight, then the caret on top. Both are drawn for the
-      // focused node only, and only on the line the offsets fall in -- which
-      // for a single-line field is always the one line there is.
+      // Selection highlight for a focused label, on its last line.
       const focusedHere = node.key === input.focusKey && node.key.length > 0;
       if (focusedHere && i === node.lines.length - 1) {
         const content = caretText(node);
@@ -167,12 +213,6 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
           const ax = tx + width(s.fontSize, s.bold, content.substring(0, a));
           const bx = tx + width(s.fontSize, s.bold, content.substring(0, b));
           fillRect(win, ax, ty, bx - ax, lh, 70, 110, 220, fade(90));
-        }
-        if (node.tag === TAG_INPUT) {
-          // The caret does not blink: blinking needs a timer, and a timer would
-          // wake the loop for a screen that is otherwise not changing.
-          const caretX = tx + width(s.fontSize, s.bold, content.substring(0, input.caret));
-          fillRect(win, caretX + 1, ty + 1, 2, lh - 2, s.color.r, s.color.g, s.color.b, fade(220));
         }
       }
       ty += lh;

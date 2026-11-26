@@ -56,7 +56,7 @@ const FIT: Record<string, number> = { fill: 0, contain: 1, cover: 2 };
  *  costs four integer stores at startup, not four dictionary lookups per frame. */
 const STYLE_FIELDS: Record<string, string[]> = {
   width: ["width"], height: ["height"],
-  minWidth: ["minWidth"], minHeight: ["minHeight"],
+  minWidth: ["minWidth"], minHeight: ["minHeight"], maxLines: ["maxLines"],
   grow: ["grow"], gap: ["gap"],
   radius: ["radius"], borderWidth: ["borderWidth"],
   fontSize: ["fontSize"], bold: ["bold"], clip: ["clip"],

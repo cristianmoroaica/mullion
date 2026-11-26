@@ -31,6 +31,7 @@ node compiler/dist/cli.js build tests/emoji/main.tsx -o out/emoji
 node compiler/dist/cli.js build tests/focus/main.tsx -o out/focus
 node compiler/dist/cli.js build tests/placeholder/main.tsx -o out/placeholder
 node compiler/dist/cli.js build tests/submit/main.tsx -o out/submit
+node compiler/dist/cli.js build tests/textarea/main.tsx -o out/textarea
 node compiler/dist/cli.js build tests/heap/main.tsx -o out/heap
 node compiler/dist/cli.js build tests/popover/main.tsx -o out/popover
 node compiler/dist/cli.js build tests/reclip/main.tsx -o out/reclip
@@ -46,4 +47,4 @@ node compiler/dist/cli.js build apps/player/main.tsx -o out/player
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 
-ls -la out/tasks out/showcase out/demo out/unit out/caps out/net out/ws out/files out/images out/attach out/emoji out/focus out/placeholder out/submit out/heap out/popover out/reclip out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player
+ls -la out/tasks out/showcase out/demo out/unit out/caps out/net out/ws out/files out/images out/attach out/emoji out/focus out/placeholder out/submit out/textarea out/heap out/popover out/reclip out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player

@@ -89,6 +89,9 @@ export class Style {
   height: number = AUTO;
   minWidth: number = 0;
   minHeight: number = 0;
+  /** For a field: how many lines of its value it shows before it scrolls. A
+   *  field with no height of its own grows with its text up to this many. */
+  maxLines: number = 1;
   grow: number = 0;
   padTop: number = 0;
   padRight: number = 0;
@@ -151,6 +154,10 @@ export class Node {
   scrollY: number = 0;
   /** Wrapped text lines, filled in during measurement so paint never re-wraps. */
   lines: string[] = [];
+  /** For a field: the offset into `value` at which each of `lines` begins, so
+   *  a caret offset can be placed on a line and a click on a line turned back
+   *  into an offset. Empty for every other node. */
+  lineStarts: number[] = [];
   /** The width `lines` was wrapped to, or -1 if this node has not been measured.
    *  Recorded so the next frame can tell whether the same wrap still applies.
    *

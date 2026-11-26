@@ -19,6 +19,11 @@ interface StyleProps {
   height?: number;
   minWidth?: number;
   minHeight?: number;
+  /** On a field: the most lines of its value shown at once (default 1). A
+   *  field without a height grows with its text up to this many lines, then
+   *  scrolls to keep the caret in view. Shift+Return starts a new line when
+   *  this is above 1. */
+  maxLines?: number;
   /** Share of the leftover space along the parent's main axis. */
   grow?: number;
 

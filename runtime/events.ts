@@ -6,7 +6,8 @@
 
 import { Node, TAG_INPUT, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
 import { CURSOR_DEFAULT, CURSOR_POINTER, clipboardGet, clipboardSet, setCursor } from "./native.js";
-import { width } from "./fonts.js";
+import { lineHeight, width } from "./fonts.js";
+import { fieldRows } from "./layout.js";
 
 export class Input {
   mouseX: number = 0;
@@ -24,6 +25,15 @@ export class Input {
   anchor: number = 0;
   /** True while a drag is extending the selection. */
   selecting: boolean = false;
+
+  // --- which lines a field taller than its `maxLines` is showing.
+  /** The field `scrollLine` belongs to; another field starts from its top. */
+  scrollKey: string = "";
+  /** The first line shown. */
+  scrollLine: number = 0;
+  /** The caret `scrollLine` was last settled for. The view follows the caret
+   *  only when the caret moves, so the wheel can look elsewhere meanwhile. */
+  scrollCaret: number = -1;
 }
 
 /** The text a caret and a selection index into. A field's is its value even
@@ -183,6 +193,106 @@ export function caretFromX(node: Node, x: number): number {
   return best;
 }
 
+/** The line of a field that holds offset `at` of its value. */
+export function fieldLineOf(node: Node, at: number): number {
+  let line = 0;
+  for (let i = 1; i < node.lineStarts.length; i++) {
+    if (node.lineStarts[i]! <= at) line = i;
+  }
+  return line;
+}
+
+/** Where line `line` of a field ends in its value: before the newline or the
+ *  space the line broke at, so a caret put there stays on this line. */
+function fieldLineEnd(node: Node, line: number): number {
+  const v = node.value;
+  if (line + 1 >= node.lineStarts.length) return v.length;
+  const next = node.lineStarts[line + 1]!;
+  const last = v.charAt(next - 1);
+  return (last === "\n" || last === " ") && next - 1 >= node.lineStarts[line]! ? next - 1 : next;
+}
+
+/** The first line a field shows. One with more lines than it shows scrolls
+ *  by whole lines, just far enough to keep the caret's line in view. */
+export function fieldFirstLine(io: Input, node: Node): number {
+  const rows = fieldRows(node);
+  const most = node.lines.length - rows;
+  if (most <= 0 || node.key.length === 0 || node.key !== io.focusKey) return 0;
+  if (io.scrollKey !== node.key) {
+    io.scrollKey = node.key;
+    io.scrollLine = 0;
+    io.scrollCaret = -1;
+  }
+  if (io.scrollCaret !== io.caret) {
+    const v = node.value;
+    const line = fieldLineOf(node, io.caret > v.length ? v.length : io.caret);
+    if (line < io.scrollLine) io.scrollLine = line;
+    if (line >= io.scrollLine + rows) io.scrollLine = line - rows + 1;
+    io.scrollCaret = io.caret;
+  }
+  if (io.scrollLine > most) io.scrollLine = most;
+  if (io.scrollLine < 0) io.scrollLine = 0;
+  return io.scrollLine;
+}
+
+/** Nearest character boundary of line `line` of a field to window `x`. */
+function fieldOffsetAt(node: Node, line: number, x: number): number {
+  const s = node.style;
+  const text = node.lines[line]!;
+  const start = node.lineStarts[line]!;
+  const left = node.x + s.padLeft;
+  if (x <= left) return start;
+  let best = 0;
+  let bestDist = Math.abs(x - left);
+  for (let i = 1; i <= text.length; i++) {
+    const d = Math.abs(x - (left + width(s.fontSize, s.bold, text.substring(0, i))));
+    if (d < bestDist) { bestDist = d; best = i; }
+  }
+  const end = fieldLineEnd(node, line);
+  return start + best > end ? end : start + best;
+}
+
+/** The caret offset for a press at window (x, y) on a text-bearing node. A
+ *  field answers by line; everything else has only `caretFromX`. */
+function caretFromPoint(t: Tree, io: Input, id: number, x: number, y: number): number {
+  const node = t.node(id);
+  if (node.tag !== TAG_INPUT) return caretFromX(node, x);
+  if (node.value.length === 0 || node.lines.length === 0) return 0;
+  const s = node.style;
+  let scrolled = 0;
+  let up = node.parent;
+  while (up >= 0) {
+    const parent = t.node(up);
+    if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
+    up = parent.parent;
+  }
+  const rows = fieldRows(node);
+  const lh = lineHeight(s.fontSize, s.bold);
+  let top = node.y - scrolled + s.padTop;
+  if (rows === 1) {
+    const free = node.h - s.padTop - s.padBottom - lh;
+    if (free > 0) top += Math.floor(free / 2);
+  }
+  let row = Math.floor((y - top) / lh);
+  if (row < 0) row = 0;
+  if (row > rows - 1) row = rows - 1;
+  let line = fieldFirstLine(io, node) + row;
+  if (line > node.lines.length - 1) line = node.lines.length - 1;
+  return fieldOffsetAt(node, line, x);
+}
+
+/** The offset one line above or below the caret, as near its x as that line
+ *  allows; the start or the end of the value from the first or last line. */
+function fieldLineMove(node: Node, caret: number, down: boolean): number {
+  const s = node.style;
+  const line = fieldLineOf(node, caret);
+  if (!down && line === 0) return 0;
+  if (down && line >= node.lines.length - 1) return node.value.length;
+  const within = node.lines[line]!.substring(0, caret - node.lineStarts[line]!);
+  const x = node.x + s.padLeft + width(s.fontSize, s.bold, within);
+  return fieldOffsetAt(node, down ? line + 1 : line - 1, x);
+}
+
 /** True for nodes whose text the user can select: fields and plain labels. */
 function selectable(t: Tree, id: number): boolean {
   const n = t.node(id);
@@ -212,7 +322,7 @@ export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
   // this the caret could only ever sit at the end of the value, which is what
   // made editing feel append-only.
   if (selectable(t, focusTarget)) {
-    const at = caretFromX(t.node(focusTarget), x);
+    const at = caretFromPoint(t, io, focusTarget, x, y);
     io.caret = at;
     io.anchor = at;
     io.selecting = true;
@@ -248,7 +358,7 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
   if (io.selecting) {
     const focused = findByKey(t, io.focusKey);
     if (focused >= 0 && selectable(t, focused)) {
-      const at = caretFromX(t.node(focused), x);
+      const at = caretFromPoint(t, io, focused, x, y);
       if (at !== io.caret) { io.caret = at; out.redraw = true; }
       return;
     }
@@ -266,6 +376,20 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
 export function wheel(t: Tree, io: Input, out: Dispatch, dyX100: number): void {
   if (t.root < 0) return;
   const hit = hitTop(t, io.mouseX, io.mouseY);
+  // Over the focused field, when it holds more lines than it shows, the wheel
+  // moves through its lines and whatever scrolls around it stays put.
+  if (hit >= 0) {
+    const over = t.node(hit);
+    if (over.tag === TAG_INPUT && over.key.length > 0 && over.key === io.focusKey &&
+        over.lines.length > fieldRows(over)) {
+      const before = fieldFirstLine(io, over);
+      let step = Math.round(dyX100 * 3 / 100);
+      if (step === 0) step = dyX100 > 0 ? 1 : -1;
+      io.scrollLine = before - step;
+      if (fieldFirstLine(io, over) !== before) out.redraw = true;
+      return;
+    }
+  }
   const target = hit >= 0 ? scrollableAncestor(t, hit) : -1;
   if (target < 0) return;
   const node = t.node(target);
@@ -420,6 +544,13 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
   if (focused < 0) return;
   const node = t.node(focused);
 
+  // In a field that shows several lines, Shift+Return starts a new one; plain
+  // Return does too when the field has nothing to submit.
+  if (key === KEY_RETURN && node.tag === TAG_INPUT && node.onInput >= 0 &&
+      node.style.maxLines > 1 && ((mods & MOD_SHIFT) !== 0 || node.onSubmit < 0)) {
+    replaceSelection(t, io, out, node, "\n");
+    return;
+  }
   if (key === KEY_RETURN && node.onSubmit >= 0) {
     t.submitHandlers[node.onSubmit]!();
     out.redraw = true;
@@ -468,8 +599,26 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
     out.redraw = true;
     return;
   }
-  if (key === KEY_HOME) { moveCaret(io, 0, shift); out.redraw = true; return; }
-  if (key === KEY_END) { moveCaret(io, v.length, shift); out.redraw = true; return; }
+  // A field whose value runs over several lines: Up and Down move between
+  // them, Home and End stop at the ends of the caret's line (Ctrl for all).
+  const lined = node.tag === TAG_INPUT && node.lineStarts.length > 1 && v.length > 0;
+  if (lined && (key === KEY_UP || key === KEY_DOWN)) {
+    moveCaret(io, fieldLineMove(node, io.caret, key === KEY_DOWN), shift);
+    out.redraw = true;
+    return;
+  }
+  if (key === KEY_HOME) {
+    const to = lined && !ctrl ? node.lineStarts[fieldLineOf(node, io.caret)]! : 0;
+    moveCaret(io, to, shift);
+    out.redraw = true;
+    return;
+  }
+  if (key === KEY_END) {
+    const to = lined && !ctrl ? fieldLineEnd(node, fieldLineOf(node, io.caret)) : v.length;
+    moveCaret(io, to, shift);
+    out.redraw = true;
+    return;
+  }
 
   if (!editable) return;
 
