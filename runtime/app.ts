@@ -318,8 +318,17 @@ const frameLog = process.env["MULLION_FRAME_LOG"] !== undefined;
 let frameRenderMs = 0;
 let frameLayoutMs = 0;
 
+/** The size of the window a render is building for: what a view that covers
+ *  the whole window, such as a picture shown full size, makes itself. */
+let renderingW = 0;
+let renderingH = 0;
+export function renderWidth(): number { return renderingW; }
+export function renderHeight(): number { return renderingH; }
+
 function buildTree(w: Win): Tree {
   const renderStarted = ticks();
+  renderingW = w.width;
+  renderingH = w.height;
   const next = new Tree();
   // Elements are built against an implicit tree so generated TSX never has
   // to thread it through every component signature.
