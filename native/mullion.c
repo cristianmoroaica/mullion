@@ -2215,6 +2215,8 @@ int mu_fill_rect(int win, int x, int y, int w, int h,
 
 // Filled rounded rectangle, built from horizontal spans so it needs no geometry
 // buffer and no per-corner texture. Radius is clamped to half the shorter side.
+// A corner row is one opaque span plus the few pixels the arc covers only in
+// part, each drawn at its coverage, so a circle has a smooth rim, not steps.
 int mu_fill_round_rect(int win, int x, int y, int w, int h, int radius,
                        uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
   MuWin *s = win_of(win);
@@ -2230,13 +2232,31 @@ int mu_fill_round_rect(int win, int x, int y, int w, int h, int radius,
   SDL_FRect mid = { (float)x, (float)(y + radius), (float)w, (float)(h - 2 * radius) };
   SDL_RenderFillRect(s->r, &mid);
 
+  float rf = (float)radius;
   for (int dy = 0; dy < radius; dy++) {
-    // horizontal half-extent of the corner circle at this row
-    int inset = radius - (int)(SDL_sqrtf((float)(radius * radius - (radius - dy - 1) * (radius - dy - 1))) + 0.5f);
-    SDL_FRect top = { (float)(x + inset), (float)(y + dy), (float)(w - 2 * inset), 1.0f };
-    SDL_FRect bot = { (float)(x + inset), (float)(y + h - dy - 1), (float)(w - 2 * inset), 1.0f };
-    SDL_RenderFillRect(s->r, &top);
-    SDL_RenderFillRect(s->r, &bot);
+    // Pixel centres of this row sit `fy` above the corner circle's centre.
+    float fy = rf - ((float)dy + 0.5f);
+    // Columns in from the side edge to the first pixel that is wholly inside.
+    int inset = radius;
+    for (int dx = 0; dx < radius; dx++) {
+      float fx = rf - ((float)dx + 0.5f);
+      // How much of the pixel the circle covers, from its centre's distance
+      // to the rim. It only grows along the row towards the middle.
+      float cover = rf + 0.5f - SDL_sqrtf(fx * fx + fy * fy);
+      if (cover >= 1.0f) { inset = dx; break; }
+      if (cover <= 0.0f) continue;
+      float lx = (float)(x + dx), rx = (float)(x + w - 1 - dx);
+      float ty = (float)(y + dy), by = (float)(y + h - 1 - dy);
+      SDL_FRect rim[4] = { { lx, ty, 1.0f, 1.0f }, { rx, ty, 1.0f, 1.0f },
+                           { lx, by, 1.0f, 1.0f }, { rx, by, 1.0f, 1.0f } };
+      SDL_SetRenderDrawColor(s->r, r, g, b, (Uint8)((float)a * cover + 0.5f));
+      SDL_RenderFillRects(s->r, rim, 4);
+    }
+    if (w - 2 * inset <= 0) continue;
+    SDL_FRect rows[2] = { { (float)(x + inset), (float)(y + dy), (float)(w - 2 * inset), 1.0f },
+                          { (float)(x + inset), (float)(y + h - dy - 1), (float)(w - 2 * inset), 1.0f } };
+    SDL_SetRenderDrawColor(s->r, r, g, b, a);
+    SDL_RenderFillRects(s->r, rows, 2);
   }
   return MU_OK;
 }
