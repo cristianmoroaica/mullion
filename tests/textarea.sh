@@ -34,6 +34,10 @@ LONG="one two three four five six seven eight nine ten eleven twelve thirteen fo
 
 check "Shift+Return starts a line, Return submits" \
   "$(drive "click:@draft|type:a|keymod:13,1|type:b|key:13")" "submit a|b"
+check "keys typed between two frames all land" \
+  "$(drive "click:@draft|burst:abcdef|key:13")" "submit abcdef"
+check "a key typed after a burst lands after it" \
+  "$(drive "click:@draft|burst:abc|type:d|key:13")" "submit abcd"
 check "Up goes to the line above" \
   "$(drive "click:@draft|type:abc|keymod:13,1|key:$UP|type:X|key:13")" "submit Xabc|"
 check "Down goes to the line below" \

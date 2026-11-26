@@ -313,6 +313,7 @@ export function run(cfg: Config, render: (t: Tree) => number,
 
 /** Render and lay out one window's tree, replacing the one it had. Returns the
  *  tree replaced, which layout and the popover pass compare against. */
+
 function buildTree(w: Win): Tree {
   const next = new Tree();
   // Elements are built against an implicit tree so generated TSX never has
@@ -370,6 +371,7 @@ export function runLoop(): void {
   // clicks a button exercises the path a user's click takes.
   //   MULLION_DRIVE="click:120,80|type:write the docs|click:640,84|shot:/tmp/a.bmp"
   // A click takes window coordinates or "@key", the centre of a keyed node.
+  // "burst:abc" types each character as its own event before the next frame.
   // Under MULLION_DIALOG_TEST a chooser stays silent until the script answers
   // it: "pick:" with newline-separated paths (none to cancel), or "pickfail:"
   // with a reason. "drop:" delivers newline-separated paths as a file drop.
@@ -490,6 +492,10 @@ export function runLoop(): void {
         mouseUp(t, io, out, x, y);
       } else if (verb === "type") {
         dispatchTextInput(t, io, out, arg);
+      } else if (verb === "burst") {
+        // Keys typed faster than frames are drawn: one text event per
+        // character, all handled against the same frame's tree.
+        for (let i = 0; i < arg.length; i++) dispatchTextInput(t, io, out, arg.charAt(i));
       } else if (verb === "key") {
         keyDown(t, io, out, parseInt(arg, 10), 0);
       } else if (verb === "keymod") {

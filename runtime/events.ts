@@ -540,6 +540,10 @@ function replaceSelection(t: Tree, io: Input, out: Dispatch, node: Node, insert:
   io.caret = a + insert.length;
   io.anchor = io.caret;
   t.inputHandlers[node.onInput]!(next);
+  // The tree is rebuilt only at the next frame, and keys typed faster than
+  // that each arrive here first: the next one must start from this text, or
+  // it would replace it. The frame then shows whatever the app made of it.
+  node.value = next;
   out.redraw = true;
 }
 
