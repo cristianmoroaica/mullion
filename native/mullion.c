@@ -1070,15 +1070,31 @@ static int webp_animated(const uint8_t *b, size_t len) {
   return WebPGetFeatures(b, len, &f) == VP8_STATUS_OK && f.has_animation;
 }
 
+// Which animation a file is, by its own header: 0 none, or one of these.
+// The decoder is then held to that format, so a file cannot pass as a
+// picture here and be read by some other demuxer FFmpeg would probe for.
+enum { MU_ANIM_NONE = 0, MU_ANIM_PNG = 1, MU_ANIM_GIF = 2, MU_ANIM_WEBP = 3 };
 static int image_animated(const uint8_t *b, size_t len) {
-  return png_animated(b, len) || gif_animated(b, len) || webp_animated(b, len);
+  if (png_animated(b, len)) return MU_ANIM_PNG;
+  if (gif_animated(b, len)) return MU_ANIM_GIF;
+  if (webp_animated(b, len)) return MU_ANIM_WEBP;
+  return MU_ANIM_NONE;
 }
+
+// Pictures come from other people, so what decoding one may cost is bounded,
+// not only what is kept: the canvas, the source pixels decoded across all
+// frames, and the wall time. Past the first two the picture shows still
+// (its first frame, decoded the ordinary way); past the time, it moves
+// through the frames decoded so far.
+#define MU_ANIM_MAX_SOURCE   2048
+#define MU_ANIM_WORK_PIXELS  (256u << 20)
+#define MU_ANIM_DEADLINE_MS  1500
 
 // Every frame of an animated picture, through FFmpeg, which puts each one
 // together the way browsers do (GIF disposal, APNG blending, the WebP
 // canvas). The file is local and only ever opened as itself. Frames come out
 // RGBA with their alpha, scaled once to the size kept.
-static int anim_decode(const char *path, int cover_w, int cover_h, MuAnim **out,
+static int anim_decode(const char *path, int kind, int cover_w, int cover_h, MuAnim **out,
                        int *ow, int *oh, int *sw, int *sh) {
   AVFormatContext *format = NULL;
   AVCodecContext *decoder = NULL;
@@ -1091,18 +1107,28 @@ static int anim_decode(const char *path, int cover_w, int cover_h, MuAnim **out,
   size_t frame_bytes = 0;
   AVStream *st = NULL;
   AVDictionary *opts = NULL;
+  const char *demuxer = kind == MU_ANIM_PNG ? "apng" : kind == MU_ANIM_GIF ? "gif" : "webp_anim";
+  enum AVCodecID want = kind == MU_ANIM_PNG ? AV_CODEC_ID_APNG :
+                        kind == MU_ANIM_GIF ? AV_CODEC_ID_GIF : AV_CODEC_ID_WEBP_ANIM;
+  const AVInputFormat *input = av_find_input_format(demuxer);
+  if (!input) return MU_ERR_DECODE;
+  Uint64 started = SDL_GetTicks();
+  size_t work = 0;
   av_dict_set(&opts, "protocol_whitelist", "file", 0);
-  int err = avformat_open_input(&format, path, NULL, &opts);
+  av_dict_set(&opts, "format_whitelist", demuxer, 0);
+  int err = avformat_open_input(&format, path, input, &opts);
   av_dict_free(&opts);
   if (err < 0) return MU_ERR_DECODE;
   if (avformat_find_stream_info(format, NULL) < 0) goto done;
   stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
   if (stream < 0) goto done;
   st = format->streams[stream];
-  const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+  if (st->codecpar->codec_id != want) goto done;
+  const AVCodec *codec = avcodec_find_decoder(want);
   if (!codec) goto done;
   int w = st->codecpar->width, h = st->codecpar->height;
   if (!image_fits(w, h)) { rc = MU_ERR_LIMIT; goto done; }
+  if (w > MU_ANIM_MAX_SOURCE || h > MU_ANIM_MAX_SOURCE) { rc = MU_ERR_LIMIT; goto done; }
   double f = 1.0;
   if (cover_w > 0 && cover_h > 0 && w > cover_w && h > cover_h) {
     double fx = (double)cover_w / (double)w, fy = (double)cover_h / (double)h;
@@ -1137,6 +1163,8 @@ static int anim_decode(const char *path, int cover_w, int cover_h, MuAnim **out,
   int fallback_ms = fps > 0.5 ? (int)(1000.0 / fps + 0.5) : 100;
   int draining = 0;
   while (a->frames < cap) {
+    // Out of time: keep what was decoded so far, if anything.
+    if (SDL_GetTicks() - started > MU_ANIM_DEADLINE_MS) break;
     int got = avcodec_receive_frame(decoder, frame);
     if (got == AVERROR(EAGAIN)) {
       if (draining) break;
@@ -1147,6 +1175,11 @@ static int anim_decode(const char *path, int cover_w, int cover_h, MuAnim **out,
       continue;
     }
     if (got < 0) break;                      // the end, or a frame past repair
+    // Every frame is the canvas the header gave; one that is not is a file
+    // that lies, and decoding stops there.
+    if (frame->width != w || frame->height != h) { av_frame_unref(frame); break; }
+    work += (size_t)w * (size_t)h;
+    if (work > MU_ANIM_WORK_PIXELS) { av_frame_unref(frame); break; }
     if (a->frames == room) {
       int grow = room == 0 ? 16 : room * 2;
       if (grow > cap) grow = cap;
@@ -1261,12 +1294,14 @@ int mu_image_load_within(int win, const uint8_t *path, size_t len, int cover_w, 
   if (!data) return MU_ERR_IO;
   // An animation keeps all its frames; one FFmpeg cannot read is shown still,
   // its first frame, as before.
-  if (image_animated((const uint8_t *)data, size)) {
+  int kind = image_animated((const uint8_t *)data, size);
+  if (kind != MU_ANIM_NONE) {
     MuAnim *a = NULL;
     int aw = 0, ah = 0, sw = 0, sh = 0;
-    int arc = anim_decode(buf, cover_w, cover_h, &a, &aw, &ah, &sw, &sh);
+    // An animation that cannot be decoded within bounds shows still, from the
+    // ordinary decoder, which has its own limits.
+    int arc = anim_decode(buf, kind, cover_w, cover_h, &a, &aw, &ah, &sw, &sh);
     if (arc == MU_OK) { SDL_free(data); return anim_adopt(ws, win, a, aw, ah, sw, sh); }
-    if (arc == MU_ERR_LIMIT) { SDL_free(data); return arc; }
   }
   int w = 0, h = 0;
   unsigned char *px = NULL;

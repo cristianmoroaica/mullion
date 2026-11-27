@@ -19,6 +19,8 @@ magick -size 20x10 xc:red xc:blue -loop 0 "$dir/anim.webp"
 ffmpeg -v error -y -f lavfi -i "color=red:s=20x10:r=10:d=0.1" -f lavfi -i "color=blue:s=20x10:r=10:d=0.1" \
   -filter_complex "[0][1]concat=n=2:v=1[v]" -map "[v]" -plays 0 -f apng "$dir/anim.png"
 magick -size 20x10 -delay 20 xc:none xc:lime -loop 0 "$dir/clear.webp"
+# An animation wider than an animation may be decoded at: it shows still.
+magick -size 2100x10 xc:red xc:blue -loop 0 "$dir/wide-anim.gif"
 magick -size 1000x800 xc:'#2040c0' "$dir/big.png"
 cp "$dir/good.png" "$dir/mislabeled.gif"
 printf 'this is not an image\n' > "$dir/notimage.txt"

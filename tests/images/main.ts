@@ -181,6 +181,8 @@ ok("an animated WebP keeps both its frames", frameCount("anim.webp") === 2, Stri
 ok("an APNG keeps both its frames", frameCount("anim.png") === 2, String(frameCount("anim.png")));
 ok("a still GIF is one frame", frameCount("good.gif") === 1, String(frameCount("good.gif")));
 ok("a still PNG is one frame", frameCount("good.png") === 1, String(frameCount("good.png")));
+ok("an animation too wide to decode as one shows still", frameCount("wide-anim.gif") === 1,
+   String(frameCount("wide-anim.gif")));
 
 // One pixel of a capture, as "r", "g", "b", "w" (white) or "k" (black).
 function hueAt(path: string, x: number, y: number): string {
