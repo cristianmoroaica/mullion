@@ -10,6 +10,7 @@
 // rather than silently aliasing whatever now occupies that index.
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_opengl.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <locale.h>
 #include <malloc.h>
@@ -20,6 +21,7 @@
 #include <webp/decode.h>
 #include <mpv/client.h>
 #include <mpv/render.h>
+#include <mpv/render_gl.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/samplefmt.h>
@@ -99,6 +101,12 @@ typedef struct {
   int           gen;
   int           used;
   Uint64        anim_at; // when an animation drawn since the last ask shows its next frame; 0 none
+  // With SDL's OpenGL renderer, video frames are drawn by mpv on the GPU in a
+  // context of their own that shares textures with the renderer's (see the
+  // media section). `sdl_gl` is the renderer's context, taken when it is made.
+  SDL_GLContext sdl_gl;
+  SDL_GLContext media_gl;
+  int           media_gl_tried;
 } MuWin;
 
 // Trays and their entries have native ownership but the same stale-handle
@@ -261,6 +269,13 @@ int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int r
     if (!SDL_CreateWindowAndRenderer(buf, w, h, flags, &s->w, &s->r)) return MU_ERR_PLATFORM;
     // vsync is the frame clock; the TS loop never sleeps by hand.
     SDL_SetRenderVSync(s->r, 1);
+    // The OpenGL renderer leaves its context current when it is made.
+    // MULLION_VIDEO_SW keeps video on the CPU path, for comparison.
+    s->media_gl = NULL; s->media_gl_tried = 0; s->sdl_gl = NULL;
+    const char *rname = SDL_GetRendererName(s->r);
+    const char *video_sw = getenv("MULLION_VIDEO_SW");
+    if (rname && SDL_strcmp(rname, "opengl") == 0 && !(video_sw && *video_sw))
+      s->sdl_gl = SDL_GL_GetCurrentContext();
     s->id   = SDL_GetWindowID(s->w);
     s->anim_at = 0;
     s->used = 1;
@@ -270,14 +285,17 @@ int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int r
   return MU_ERR_FULL;
 }
 
+static void media_drop_win(int win);
+
 int mu_window_destroy(int win) {
   MuWin *s = win_of(win);
   if (!s) return MU_ERR_HANDLE;
   text_cache_drop_win(win);
   image_drop_win(win);
+  media_drop_win(win);
   SDL_DestroyRenderer(s->r);
   SDL_DestroyWindow(s->w);
-  s->used = 0; s->w = NULL; s->r = NULL;
+  s->used = 0; s->w = NULL; s->r = NULL; s->sdl_gl = NULL; s->media_gl = NULL; s->media_gl_tried = 0;
   return MU_OK;
 }
 
@@ -1707,11 +1725,17 @@ int mu_tray_entry_click(int entry) {
 // ------------------------------------------------------------------- media
 
 // Playback lives in libmpv: demuxing, decoding, the clock and audio output are
-// its, and the platform's audio stack sits behind its `ao`. Video comes out
-// through mpv's software render API into an RGB buffer this side uploads to a
-// streaming texture. No GL context is involved, so the offscreen driver the
-// tests run under draws exactly what a window would, and a machine with no
-// GPU plays the same file the same way.
+// its, and the platform's audio stack sits behind its `ao`.
+//
+// Video takes one of two roads. Where SDL renders with OpenGL, mpv draws each
+// frame on the GPU, decoded there too, straight into the texture the app
+// draws: in a GL context of the window's own that shares textures with the
+// renderer's, so mpv never disturbs the renderer's GL state, through a
+// framebuffer on that texture, with a fence the renderer waits on before it
+// samples the frame. Nothing crosses to the CPU. Anywhere else (another
+// renderer, or any step of that set-up failing) mpv's software render API
+// converts each frame to RGB on the CPU and this side uploads it to a
+// streaming texture, which costs a core's worth at 4K.
 //
 // MULLION_MEDIA_TEST routes audio to mpv's null output: the clock still runs
 // in real time, nothing reaches a device, and a test needs no sound card.
@@ -1729,6 +1753,8 @@ typedef struct {
   int                 ended;
   int                 seeking;           // a seek was issued and mpv has not restarted from it
   int                 frames;            // frames uploaded so far
+  int                 gl;                // drawn by mpv on the GPU into `tex` through `fbo`
+  GLuint              fbo;
   char                err[160];
   char                path[1024];
   SDL_Thread         *wave_thread;
@@ -1967,6 +1993,141 @@ done:
   return 0;
 }
 
+// The few GL entry points the GPU road needs, looked up once.
+typedef void   (APIENTRY *mu_gl_gen_fb_t)(GLsizei, GLuint *);
+typedef void   (APIENTRY *mu_gl_del_fb_t)(GLsizei, const GLuint *);
+typedef void   (APIENTRY *mu_gl_bind_fb_t)(GLenum, GLuint);
+typedef void   (APIENTRY *mu_gl_fb_tex_t)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (APIENTRY *mu_gl_fb_status_t)(GLenum);
+typedef GLsync (APIENTRY *mu_gl_fence_t)(GLenum, GLbitfield);
+typedef void   (APIENTRY *mu_gl_wait_sync_t)(GLsync, GLbitfield, GLuint64);
+typedef void   (APIENTRY *mu_gl_del_sync_t)(GLsync);
+typedef void   (APIENTRY *mu_gl_flush_t)(void);
+typedef void   (APIENTRY *mu_gl_read_t)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+typedef void   (APIENTRY *mu_gl_store_t)(GLenum, GLint);
+static struct {
+  int loaded;   // 0 not tried, 1 ready, -1 missing
+  mu_gl_gen_fb_t gen_fb; mu_gl_del_fb_t del_fb; mu_gl_bind_fb_t bind_fb; mu_gl_fb_tex_t fb_tex;
+  mu_gl_fb_status_t fb_status; mu_gl_fence_t fence; mu_gl_wait_sync_t wait_sync;
+  mu_gl_del_sync_t del_sync; mu_gl_flush_t flush; mu_gl_read_t read; mu_gl_store_t store;
+} g_gl;
+
+static int gl_load(void) {
+  if (g_gl.loaded) return g_gl.loaded > 0;
+  g_gl.gen_fb    = (mu_gl_gen_fb_t)SDL_GL_GetProcAddress("glGenFramebuffers");
+  g_gl.del_fb    = (mu_gl_del_fb_t)SDL_GL_GetProcAddress("glDeleteFramebuffers");
+  g_gl.bind_fb   = (mu_gl_bind_fb_t)SDL_GL_GetProcAddress("glBindFramebuffer");
+  g_gl.fb_tex    = (mu_gl_fb_tex_t)SDL_GL_GetProcAddress("glFramebufferTexture2D");
+  g_gl.fb_status = (mu_gl_fb_status_t)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
+  g_gl.fence     = (mu_gl_fence_t)SDL_GL_GetProcAddress("glFenceSync");
+  g_gl.wait_sync = (mu_gl_wait_sync_t)SDL_GL_GetProcAddress("glWaitSync");
+  g_gl.del_sync  = (mu_gl_del_sync_t)SDL_GL_GetProcAddress("glDeleteSync");
+  g_gl.flush     = (mu_gl_flush_t)SDL_GL_GetProcAddress("glFlush");
+  g_gl.read      = (mu_gl_read_t)SDL_GL_GetProcAddress("glReadPixels");
+  g_gl.store     = (mu_gl_store_t)SDL_GL_GetProcAddress("glPixelStorei");
+  int ok = g_gl.gen_fb && g_gl.del_fb && g_gl.bind_fb && g_gl.fb_tex && g_gl.fb_status && g_gl.fence &&
+           g_gl.wait_sync && g_gl.del_sync && g_gl.flush && g_gl.read && g_gl.store;
+  g_gl.loaded = ok ? 1 : -1;
+  return ok;
+}
+
+static void *gl_proc(void *ctx, const char *name) {
+  (void)ctx;
+  return (void *)SDL_GL_GetProcAddress(name);
+}
+
+// The window's video context: made the first time a player in this window
+// asks, shared with the renderer's so mpv's frames land in its textures.
+static SDL_GLContext media_gl_for(MuWin *ws) {
+  if (!ws->sdl_gl) return NULL;
+  if (ws->media_gl || ws->media_gl_tried) return ws->media_gl;
+  ws->media_gl_tried = 1;
+  SDL_FlushRenderer(ws->r);
+  if (!SDL_GL_MakeCurrent(ws->w, ws->sdl_gl)) return NULL;
+  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+  SDL_GLContext c = SDL_GL_CreateContext(ws->w);
+  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
+  if (c && !gl_load()) { SDL_GL_DestroyContext(c); c = NULL; }
+  SDL_GL_MakeCurrent(ws->w, ws->sdl_gl);
+  ws->media_gl = c;
+  return c;
+}
+
+// Run GL work in the window's video context, and hand the renderer's back.
+static int media_gl_enter(MuWin *ws) {
+  if (!ws || !ws->media_gl) return 0;
+  SDL_FlushRenderer(ws->r);
+  return SDL_GL_MakeCurrent(ws->w, ws->media_gl) ? 1 : 0;
+}
+static void media_gl_leave(MuWin *ws) { SDL_GL_MakeCurrent(ws->w, ws->sdl_gl); }
+
+// Let go of what the GPU road holds for a player: mpv's GL render context and
+// the framebuffer. Both belong to the video context, which must be current.
+static void media_gl_free(MuMedia *m, MuWin *ws) {
+  if (!m->gl) return;
+  if (media_gl_enter(ws)) {
+    if (m->rc) mpv_render_context_free(m->rc);
+    if (m->fbo) g_gl.del_fb(1, &m->fbo);
+    media_gl_leave(ws);
+  }
+  m->rc = NULL; m->fbo = 0; m->gl = 0;
+}
+
+// A window going away takes its video context with it, so its players' GPU
+// parts go first. They keep their mpv core; they just have nowhere to draw.
+static void media_drop_win(int win) {
+  MuWin *ws = win_of(win);
+  if (!ws) return;
+  for (int i = 0; i < MU_MAX_MEDIA; i++) {
+    MuMedia *m = &g_media[i];
+    if (!m->used || m->win != win || !m->gl) continue;
+    media_gl_free(m, ws);
+    m->tex = NULL;   // the renderer destroys its textures with it
+  }
+  if (ws->media_gl) {
+    SDL_GL_DestroyContext(ws->media_gl);
+    ws->media_gl = NULL;
+    if (ws->sdl_gl) SDL_GL_MakeCurrent(ws->w, ws->sdl_gl);
+  }
+}
+
+// The GPU road's surface: a texture the renderer draws, and a framebuffer on
+// it in the video context for mpv to draw into.
+static void media_surface_gl(MuMedia *m, MuWin *ws, int w, int h) {
+  SDL_Texture *tex = SDL_CreateTexture(ws->r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+  if (!tex) return;
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+  SDL_PropertiesID props = SDL_GetTextureProperties(tex);
+  GLuint id = (GLuint)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_OPENGL_TEXTURE_NUMBER, 0);
+  GLenum target = (GLenum)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_OPENGL_TEXTURE_TARGET_NUMBER, GL_TEXTURE_2D);
+  // The texture was made in the renderer's context: flush it there so the
+  // video context sees it.
+  SDL_FlushRenderer(ws->r);
+  SDL_GL_MakeCurrent(ws->w, ws->sdl_gl);
+  g_gl.flush();
+  GLuint fbo = 0;
+  int complete = 0;
+  if (id && media_gl_enter(ws)) {
+    if (m->fbo) { g_gl.del_fb(1, &m->fbo); m->fbo = 0; }
+    g_gl.gen_fb(1, &fbo);
+    g_gl.bind_fb(GL_FRAMEBUFFER, fbo);
+    g_gl.fb_tex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, id, 0);
+    complete = g_gl.fb_status(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    g_gl.bind_fb(GL_FRAMEBUFFER, 0);
+    if (!complete) { g_gl.del_fb(1, &fbo); fbo = 0; }
+    media_gl_leave(ws);
+  }
+  if (!complete) {
+    SDL_DestroyTexture(tex);
+    m->failed = 1;
+    SDL_snprintf(m->err, sizeof(m->err), "%s", "the video surface could not be made");
+    return;
+  }
+  if (m->tex) SDL_DestroyTexture(m->tex);
+  m->tex = tex; m->fbo = fbo;
+  m->w = w; m->h_px = h;
+}
+
 // Give the player a frame surface of `w` by `h`, replacing any it has. An
 // audio-only file never gets one and draws nothing.
 static void media_surface(MuMedia *m, int64_t w, int64_t h) {
@@ -1974,6 +2135,7 @@ static void media_surface(MuMedia *m, int64_t w, int64_t h) {
   if (m->tex && m->w == (int)w && m->h_px == (int)h) return;
   MuWin *ws = win_of(m->win);
   if (!ws) return;
+  if (m->gl) { media_surface_gl(m, ws, (int)w, (int)h); return; }
   size_t stride = ((size_t)w * 4u + 63u) & ~(size_t)63u;
   unsigned char *buf = (unsigned char *)SDL_aligned_alloc(64, stride * (size_t)h);
   if (!buf) return;
@@ -2008,7 +2170,33 @@ static void media_reconfigured(MuMedia *m) {
   media_surface(m, w, h);
 }
 
+// mpv draws the frame into the texture's framebuffer in the video context;
+// the renderer's context waits on a fence for it before it next samples it.
+// Unflipped, mpv writes the top row first, as the renderer reads a texture
+// (flipping is for a window's own framebuffer, whose origin is the bottom).
+static void media_render_gl(MuMedia *m) {
+  MuWin *ws = win_of(m->win);
+  if (!ws || !m->fbo || !media_gl_enter(ws)) return;
+  mpv_opengl_fbo fbo = { (int)m->fbo, m->w, m->h_px, 0 };
+  int flip = 0;
+  mpv_render_param params[] = {
+    { MPV_RENDER_PARAM_OPENGL_FBO, &fbo },
+    { MPV_RENDER_PARAM_FLIP_Y,     &flip },
+    { 0, NULL }
+  };
+  int ok = mpv_render_context_render(m->rc, params) >= 0;
+  GLsync done = ok ? g_gl.fence(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : NULL;
+  g_gl.flush();
+  media_gl_leave(ws);
+  if (done) {
+    g_gl.wait_sync(done, 0, GL_TIMEOUT_IGNORED);
+    g_gl.del_sync(done);
+  }
+  if (ok) m->frames++;
+}
+
 static void media_render(MuMedia *m) {
+  if (m->gl) { media_render_gl(m); return; }
   int size[2] = { m->w, m->h_px };
   char fmt[] = "rgb0";
   mpv_render_param params[] = {
@@ -2073,11 +2261,12 @@ static void media_release(MuMedia *m) {
     SDL_WaitThread(m->wave_thread, NULL);
     m->wave_thread = NULL;
   }
-  if (m->rc) mpv_render_context_free(m->rc);
+  if (m->gl) media_gl_free(m, win_of(m->win));
+  else if (m->rc) mpv_render_context_free(m->rc);
   if (m->h) mpv_terminate_destroy(m->h);
   if (m->tex) SDL_DestroyTexture(m->tex);
   if (m->buf) SDL_aligned_free(m->buf);
-  m->rc = NULL; m->h = NULL; m->tex = NULL; m->buf = NULL;
+  m->rc = NULL; m->h = NULL; m->tex = NULL; m->buf = NULL; m->gl = 0; m->fbo = 0;
   m->used = 0; m->loaded = 0; m->failed = 0; m->ended = 0; m->seeking = 0;
   m->w = 0; m->h_px = 0; m->frames = 0; m->err[0] = '\0';
   m->path[0] = '\0'; m->wave_bins = 0; m->wave_count = 0; m->wave_err[0] = '\0';
@@ -2114,7 +2303,10 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   mpv_handle *h = mpv_create();
   if (!h) return MU_ERR_PLATFORM;
   mpv_set_option_string(h, "vo", "libmpv");
-  mpv_set_option_string(h, "hwdec", "no");
+  // On the GPU road the frame is decoded there too, when the GPU can; the
+  // CPU road decodes on the CPU, since a GPU decode copied back costs as much.
+  SDL_GLContext video_gl = media_gl_for(ws);
+  mpv_set_option_string(h, "hwdec", video_gl ? "auto-safe" : "no");
   mpv_set_option_string(h, "keep-open", "yes");          // stay on the last frame at the end
   mpv_set_option_string(h, "pause", "yes");
   mpv_set_option_string(h, "idle", "yes");
@@ -2169,13 +2361,27 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   if (mpv_initialize(h) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
 
   mpv_render_context *rc = NULL;
-  mpv_render_param params[] = {
-    { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_SW },
-    { 0, NULL }
-  };
-  if (mpv_render_context_create(&rc, h, params) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
+  int gl = 0;
+  if (video_gl && media_gl_enter(ws)) {
+    mpv_opengl_init_params init = { gl_proc, NULL };
+    mpv_render_param glp[] = {
+      { MPV_RENDER_PARAM_API_TYPE,           (void *)MPV_RENDER_API_TYPE_OPENGL },
+      { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &init },
+      { 0, NULL }
+    };
+    gl = mpv_render_context_create(&rc, h, glp) >= 0;
+    media_gl_leave(ws);
+    if (!gl) { rc = NULL; mpv_set_property_string(h, "hwdec", "no"); }
+  }
+  if (!gl) {
+    mpv_render_param params[] = {
+      { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_SW },
+      { 0, NULL }
+    };
+    if (mpv_render_context_create(&rc, h, params) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
+  }
 
-  m->h = h; m->rc = rc; m->win = win;
+  m->h = h; m->rc = rc; m->win = win; m->gl = gl; m->fbo = 0;
   SDL_strlcpy(m->path, buf, sizeof(m->path));
   m->gen = (m->gen + 1) & 0x7ffff;
   m->used = 1;
@@ -2226,8 +2432,25 @@ int mu_media_still(int media, int max_side) {
   MuWin *ws = win_of(m->win);
   if (!ws) return MU_ERR_HANDLE;
   if (max_side < 16 || max_side > MU_IMAGE_MAX_SIDE) return MU_ERR_ARG;
-  if (!m->buf || m->frames == 0 || m->w <= 0 || m->h_px <= 0) return MU_ERR_ARG;
+  if ((!m->buf && !m->gl) || m->frames == 0 || m->w <= 0 || m->h_px <= 0) return MU_ERR_ARG;
   int sw = m->w, sh = m->h_px;
+  const unsigned char *src = m->buf;
+  size_t sstride = m->stride;
+  unsigned char *back = NULL;
+  if (m->gl) {
+    // The frame lives on the GPU: read it back from its framebuffer, top row
+    // first as mpv drew it.
+    sstride = (size_t)sw * 4u;
+    back = (unsigned char *)malloc(sstride * (size_t)sh);
+    if (!back) return MU_ERR_PLATFORM;
+    if (!m->fbo || !media_gl_enter(ws)) { free(back); return MU_ERR_PLATFORM; }
+    g_gl.bind_fb(GL_FRAMEBUFFER, m->fbo);
+    g_gl.store(GL_PACK_ALIGNMENT, 4);
+    g_gl.read(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, back);
+    g_gl.bind_fb(GL_FRAMEBUFFER, 0);
+    media_gl_leave(ws);
+    src = back;
+  }
   int w = sw, h = sh;
   if (w >= h && w > max_side) { h = (int)((int64_t)h * max_side / w); w = max_side; }
   else if (h > w && h > max_side) { w = (int)((int64_t)w * max_side / h); h = max_side; }
@@ -2243,7 +2466,7 @@ int mu_media_still(int media, int max_side) {
       if (x1 <= x0) x1 = x0 + 1;
       uint32_t r = 0, g = 0, b = 0, n = 0;
       for (int yy = y0; yy < y1; yy++) {
-        const unsigned char *row = m->buf + (size_t)yy * m->stride + (size_t)x0 * 4u;
+        const unsigned char *row = src + (size_t)yy * sstride + (size_t)x0 * 4u;
         for (int xx = x0; xx < x1; xx++, row += 4) { r += row[0]; g += row[1]; b += row[2]; n++; }
       }
       unsigned char *out = px + ((size_t)y * (size_t)w + (size_t)x) * 4u;
@@ -2251,6 +2474,7 @@ int mu_media_still(int media, int max_side) {
       out[2] = (unsigned char)(b / n); out[3] = 255;
     }
   }
+  free(back);
   return image_adopt(ws, m->win, px, w, h);   // frees px either way
 }
 

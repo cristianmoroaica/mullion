@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Playback against files made on the spot: a two-second clip whose first half
-# is red and second half blue, in two containers, a tone in two formats, and
-# a file that is not media. The native suite checks the transport and writes
-# frame captures; this script checks their colours, then drives the player
-# app the way a user would and reads the frame it shows.
+# is red and second half blue, in two containers, a clip red above and blue
+# below, a tone in two formats, and a file that is not media. The native suite
+# checks the transport and writes frame captures; this script checks their
+# colours, then drives the player app the way a user would and reads the
+# frame it shows.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 repo=$(pwd)
@@ -17,6 +18,8 @@ ffmpeg -v error -y \
   -f lavfi -i sine=frequency=440:duration=2 \
   -filter_complex "[0][1]concat=n=2:v=1:a=0[v]" -map "[v]" -map 2:a \
   -c:v libx264 -pix_fmt yuv420p -preset ultrafast -c:a aac -shortest "$dir/clip.mp4"
+ffmpeg -v error -y -f lavfi -i color=c=red:s=64x24:r=10:d=0.5 -f lavfi -i color=c=blue:s=64x24:r=10:d=0.5 \
+  -filter_complex "[0][1]vstack[v]" -map "[v]" -c:v libx264 -pix_fmt yuv420p -preset ultrafast "$dir/split.mp4"
 ffmpeg -v error -y -i "$dir/clip.mp4" -c:v libvpx -b:v 200k -c:a libvorbis "$dir/clip.webm"
 ffmpeg -v error -y -f lavfi -i sine=frequency=440:duration=1.5 -c:a libvorbis "$dir/tone.ogg"
 ffmpeg -v error -y -f lavfi -i sine=frequency=440:duration=1.5 -c:a libmp3lame "$dir/tone.mp3"
@@ -56,6 +59,10 @@ echo "media: frames"
 check "the frame at 1.5 s is blue" "$(hue "$dir/at1500.bmp" 32 24)" "b"
 check "the frame at 0.5 s is red" "$(hue "$dir/at500.bmp" 32 24)" "r"
 check "a still of the opening frame is red" "$(hue "$dir/still.bmp" 32 24)" "r"
+check "a frame shows the right way up: red above" "$(hue "$dir/split-frame.bmp" 32 6)" "r"
+check "a frame shows the right way up: blue below" "$(hue "$dir/split-frame.bmp" 32 42)" "b"
+check "a still is the right way up: red above" "$(hue "$dir/split-still.bmp" 32 6)" "r"
+check "a still is the right way up: blue below" "$(hue "$dir/split-still.bmp" 32 42)" "b"
 
 echo
 echo "media: player app"

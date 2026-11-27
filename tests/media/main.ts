@@ -9,6 +9,7 @@ import {
   init, quit, windowCreate, windowDestroy, clear, capture, nowMs, pumpEvents,
   imageClose, imageCount, imageDraw, imageHeight, imageWidth, mediaPreview, mediaStill
 } from "../../runtime/native.js";
+import { readFileSync } from "node:fs";
 import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
   mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
@@ -233,6 +234,21 @@ capture(win, at("still.bmp"));
 imageClose(still);
 ok("closed stills leave no image behind", imageCount() === imagesBefore, String(imageCount()));
 
+// A frame red above and blue below shows the right way up, on screen and in a
+// still: a GPU-drawn frame is easily flipped.
+const split = mediaPreview(win, at("split.mp4"));
+ok("a split frame arrives", until(split, () => mediaFrames(split) > 0, 5000), mediaError(split));
+clear(win, 0, 0, 0);
+mediaDraw(win, split, 0, 0, 64, 48, 0, 0, 0, 0, 255);
+capture(win, at("split-frame.bmp"));
+const splitStill = mediaStill(split, 64);
+ok("a still of the split frame is taken", splitStill > 0, String(splitStill));
+mediaClose(split);
+clear(win, 0, 0, 0);
+imageDraw(win, splitStill, 0, 0, 64, 48, 0, 0, 0, 0, 255);
+capture(win, at("split-still.bmp"));
+imageClose(splitStill);
+
 const mp3 = mediaOpen(win, at("tone.mp3"));
 ok("mp3 loads", until(mp3, () => mediaState(mp3) === MEDIA_PAUSED, 5000), mediaError(mp3));
 ok("mp3 duration is the file's", near(mediaDurationMs(mp3), 1500, 120), String(mediaDurationMs(mp3)));
@@ -299,6 +315,25 @@ ok("a seventeenth is refused as full", mediaProbe(win, at("tone.ogg")) === ERR_F
 for (let i = 0; i < 16; i++) mediaClose(many[i]!);
 ok("all sixteen close", mediaCount() === 0, String(mediaCount()));
 ok("a stale window is refused", mediaOpen(9999, at("tone.ogg")) === ERR_HANDLE, "");
+
+// In a see-through window the picture is still opaque: the desktop shows
+// round a video, never through it.
+const see = windowCreate(64, 48, "see-through", false, true);
+const seeClip = mediaPreview(see, at("split.mp4"));
+ok("a clip in a see-through window shows a frame", until(seeClip, () => mediaFrames(seeClip) > 0, 5000), mediaError(seeClip));
+clear(see, 0, 0, 0, 0);
+mediaDraw(see, seeClip, 0, 0, 64, 48, 0, 0, 0, 0, 255);
+capture(see, at("see.bmp"));
+const seeBytes = readFileSync(at("see.bmp"));
+const seeAt = seeBytes.readUInt32LE(10) + (48 - 1 - 6) * 64 * 4 + 32 * 4;
+ok("a frame in a see-through window is opaque",
+   seeBytes.readUInt16LE(28) === 32 && seeBytes[seeAt + 3] === 255 && seeBytes[seeAt + 2]! > 200,
+   "bpp " + String(seeBytes.readUInt16LE(28)) + " bgra " + String(seeBytes[seeAt]) + "," + String(seeBytes[seeAt + 1]) +
+   "," + String(seeBytes[seeAt + 2]) + "," + String(seeBytes[seeAt + 3]));
+// Closing the window under a live player leaves the player to be closed.
+windowDestroy(see);
+ok("a player outlives its window without a still", mediaStill(seeClip, 32) < 0, "");
+ok("and still closes", mediaClose(seeClip) === 0 && mediaCount() === 0, String(mediaCount()));
 
 windowDestroy(other);
 windowDestroy(win);

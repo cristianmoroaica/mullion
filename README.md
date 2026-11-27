@@ -371,10 +371,15 @@ background. `apps/player` is the whole thing in fifty lines.
 Playback lives in libmpv: demuxing, decoding, the clock and audio output are
 its, so the codecs are whatever the platform's ffmpeg carries (H.264, VP8/VP9,
 AAC, Vorbis, Opus, MP3 and the rest) and sound reaches whatever the desktop's
-audio stack is, with no device selection on this side. Video comes out through
-mpv's software render API into an RGB buffer that is uploaded to a streaming
-texture: no GL context is involved, decoding is software (`hwdec=no`), and the
-offscreen driver the tests run under draws exactly what a window would. A
+audio stack is, with no device selection on this side. Where SDL renders with
+OpenGL, as it does on Linux, the GPU decodes when it can and mpv draws each frame
+straight into the texture the app draws, in a GL context of its own that shares
+textures with the renderer's: nothing crosses to the CPU, so a 4K clip costs a
+few percent of a core. Anywhere else, video comes out through mpv's software
+render API into an RGB buffer uploaded to a streaming texture, decoded in
+software, which costs about two cores at 4K. `MULLION_VIDEO_SW=1` forces that
+road, to compare. The offscreen driver the tests run under gets OpenGL too, so
+they check the road a window takes. A
 player wakes the event loop when it has a frame or news, and is served on the
 render thread between events and paint, so what a callback sets is what the
 next frame shows; while audio plays the clock itself redraws ten times a second
