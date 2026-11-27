@@ -128,7 +128,12 @@ ok("a refused rate leaves the rate alone", mediaSetRate(clip, 4001) === ERR_ARG 
 ok("2x is accepted while ended", mediaSetRate(clip, 2000) === 0 && mediaRateX1000(clip) === 2000, String(mediaRateX1000(clip)));
 const from2x = nowMs();
 mediaPlay(clip);
-ok("at 2x the clip is over inside 1.5 s", until(clip, () => mediaState(clip) === MEDIA_ENDED, 1500),
+// The first polls after play can still read the old end, so the replay must
+// be seen under way before its end counts.
+ok("at 2x the replay gets under way", until(clip, () => mediaState(clip) === MEDIA_PLAYING && mediaTimeMs(clip) < 1000, 1000),
+   "state " + String(mediaState(clip)) + " at " + String(mediaTimeMs(clip)));
+ok("at 2x the clip is over inside 1.5 s",
+   until(clip, () => mediaState(clip) === MEDIA_ENDED, 1500 - (nowMs() - from2x)) && nowMs() - from2x <= 1500,
    "state " + String(mediaState(clip)) + " at " + String(mediaTimeMs(clip)) + " after " + String(nowMs() - from2x) + " ms");
 ok("the clock still reads the file's own time", near(mediaTimeMs(clip), 1900, 150), String(mediaTimeMs(clip)));
 ok("back to 1x", mediaSetRate(clip, 1000) === 0 && mediaRateX1000(clip) === 1000, String(mediaRateX1000(clip)));
