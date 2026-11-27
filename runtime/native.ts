@@ -54,6 +54,8 @@ declare function muFillRoundRect(win: number, x: number, y: number, w: number, h
                                  r: number, g: number, b: number, a: number): number;
 declare function muStrokeRect(win: number, x: number, y: number, w: number, h: number, thickness: number,
                               r: number, g: number, b: number, a: number): number;
+declare function muStrokeRoundRect(win: number, x: number, y: number, w: number, h: number, radius: number,
+                                   thickness: number, r: number, g: number, b: number, a: number): number;
 declare function muClipSet(win: number, x: number, y: number, w: number, h: number): number;
 declare function muClipClear(win: number): number;
 declare function muDrawText(win: number, font: number, x: number, y: number, text: string,
@@ -312,6 +314,11 @@ export function fillRoundRect(win: number, x: number, y: number, w: number, h: n
 export function strokeRect(win: number, x: number, y: number, w: number, h: number, thickness: number,
                            r: number, g: number, b: number, a: number): void {
   check(muStrokeRect(win, x, y, w, h, thickness, r, g, b, a), "stroke rect");
+}
+/** A border that follows a rounded rectangle's corners. */
+export function strokeRoundRect(win: number, x: number, y: number, w: number, h: number, radius: number,
+                                thickness: number, r: number, g: number, b: number, a: number): void {
+  check(muStrokeRoundRect(win, x, y, w, h, radius, thickness, r, g, b, a), "stroke round rect");
 }
 export function clipSet(win: number, x: number, y: number, w: number, h: number): void {
   check(muClipSet(win, x, y, w, h), "clip");

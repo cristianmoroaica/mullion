@@ -2932,6 +2932,85 @@ int mu_fill_round_rect(int win, int x, int y, int w, int h, int radius,
 }
 
 int mu_stroke_rect(int win, int x, int y, int w, int h, int thickness,
+                   uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+
+// How much of the pixel whose centre sits (fx, fy) from a rounded corner's
+// circle centre lies inside a rounded rectangle whose corner circle has radius
+// `rad` and whose straight sides lie `rad` from that centre. A radius of zero
+// or less is a square corner `-rad` beyond the centre.
+static float corner_cover(float fx, float fy, float rad) {
+  if (rad <= 0.0f) {
+    float edge = -rad;
+    float cx = edge + 0.5f - fx, cy = edge + 0.5f - fy;
+    cx = cx < 0.0f ? 0.0f : (cx > 1.0f ? 1.0f : cx);
+    cy = cy < 0.0f ? 0.0f : (cy > 1.0f ? 1.0f : cy);
+    return cx * cy;
+  }
+  float c = rad + 0.5f - SDL_sqrtf(fx * fx + fy * fy);
+  return c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
+}
+
+// A border of `thickness` that follows a rounded rectangle's corners, the
+// stroke that goes with mu_fill_round_rect: a translucent box keeps its rim on
+// its own curve instead of a square frame around it.
+int mu_stroke_round_rect(int win, int x, int y, int w, int h, int radius, int thickness,
+                         uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (w <= 0 || h <= 0 || thickness <= 0) return MU_OK;
+  int max_r = (w < h ? w : h) / 2;
+  if (radius > max_r) radius = max_r;
+  if (radius <= 0) return mu_stroke_rect(win, x, y, w, h, thickness, r, g, b, a);
+  if (thickness * 2 > w) thickness = w / 2;
+  if (thickness * 2 > h) thickness = h / 2;
+
+  SDL_SetRenderDrawBlendMode(s->r, SDL_BLENDMODE_BLEND);
+  SDL_SetRenderDrawColor(s->r, r, g, b, a);
+  // The straight runs between the corners.
+  SDL_FRect sides[4] = {
+    { (float)(x + radius), (float)y, (float)(w - 2 * radius), (float)thickness },
+    { (float)(x + radius), (float)(y + h - thickness), (float)(w - 2 * radius), (float)thickness },
+    { (float)x, (float)(y + radius), (float)thickness, (float)(h - 2 * radius) },
+    { (float)(x + w - thickness), (float)(y + radius), (float)thickness, (float)(h - 2 * radius) },
+  };
+  SDL_RenderFillRects(s->r, sides, 4);
+
+  // The corners: each pixel takes what the outer shape covers less what the
+  // inner one does. Whole pixels go out in batches; partial ones one by one.
+  float rf = (float)radius, ri = (float)(radius - thickness);
+  SDL_FRect full[64];
+  int nfull = 0;
+  for (int dy = 0; dy < radius; dy++) {
+    float fy = rf - ((float)dy + 0.5f);
+    for (int dx = 0; dx < radius; dx++) {
+      float fx = rf - ((float)dx + 0.5f);
+      float cover = corner_cover(fx, fy, rf) - corner_cover(fx, fy, ri);
+      if (cover <= 0.004f) continue;
+      float lx = (float)(x + dx), rx = (float)(x + w - 1 - dx);
+      float ty = (float)(y + dy), by = (float)(y + h - 1 - dy);
+      SDL_FRect px[4] = { { lx, ty, 1.0f, 1.0f }, { rx, ty, 1.0f, 1.0f },
+                          { lx, by, 1.0f, 1.0f }, { rx, by, 1.0f, 1.0f } };
+      if (cover >= 0.996f) {
+        for (int k = 0; k < 4; k++) full[nfull++] = px[k];
+        if (nfull == 64) {
+          SDL_SetRenderDrawColor(s->r, r, g, b, a);
+          SDL_RenderFillRects(s->r, full, nfull);
+          nfull = 0;
+        }
+      } else {
+        SDL_SetRenderDrawColor(s->r, r, g, b, (Uint8)((float)a * cover + 0.5f));
+        SDL_RenderFillRects(s->r, px, 4);
+      }
+    }
+  }
+  if (nfull > 0) {
+    SDL_SetRenderDrawColor(s->r, r, g, b, a);
+    SDL_RenderFillRects(s->r, full, nfull);
+  }
+  return MU_OK;
+}
+
+int mu_stroke_rect(int win, int x, int y, int w, int h, int thickness,
                    uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
   MuWin *s = win_of(win);
   if (!s) return MU_ERR_HANDLE;

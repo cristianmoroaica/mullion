@@ -35,7 +35,8 @@ import {
   mediaDraw,
   mediaDrawRound,
   present,
-  strokeRect
+  strokeRect,
+  strokeRoundRect
 } from "./native.js";
 
 // A picture and a video frame are fitted the same way; only who owns the
@@ -98,8 +99,10 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
                     s.background.r, s.background.g, s.background.b, fade(s.background.a));
   }
   if (s.borderWidth > 0 && s.borderColor.a > 0) {
-    strokeRect(win, x, y, node.w, node.h, s.borderWidth,
-                 s.borderColor.r, s.borderColor.g, s.borderColor.b, fade(s.borderColor.a));
+    if (s.radius > 0) strokeRoundRect(win, x, y, node.w, node.h, s.radius, s.borderWidth,
+                                      s.borderColor.r, s.borderColor.g, s.borderColor.b, fade(s.borderColor.a));
+    else strokeRect(win, x, y, node.w, node.h, s.borderWidth,
+                    s.borderColor.r, s.borderColor.g, s.borderColor.b, fade(s.borderColor.a));
   }
 
   if (node.tag === TAG_VIDEO && node.loopSrc.length > 0 &&

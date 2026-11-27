@@ -5,7 +5,7 @@ import { init, quit, windowCreate, windowDestroy } from "../../runtime/native.js
 import { imageTry, imageWidth, imageHeight, imageClose, imageCount, imageDecode } from "../../runtime/native.js";
 import { imageTryWithin, imageSourceWidth, imageSourceHeight, imageBytes } from "../../runtime/native.js";
 import { ERR_DECODE, ERR_IO, ERR_LIMIT } from "../../runtime/native.js";
-import { capture, clear, fillRect, imageAnimDue, imageDraw, imageFrames, nowMs } from "../../runtime/native.js";
+import { capture, clear, fillRect, strokeRoundRect, imageAnimDue, imageDraw, imageFrames, nowMs } from "../../runtime/native.js";
 import { Style, Tree } from "../../runtime/dom.js";
 import {
   begin, flushImageErrors, image, imageCacheBytes, imageFrameDone, imageOnError, imageStatus, keepImage,
@@ -273,6 +273,20 @@ ok("translucent paint over it stays premultiplied",
    Math.abs(over[3]! - 192) <= 2 && Math.abs(over[2]! - 178) <= 2 && Math.abs(over[1]! - 153) <= 2 && Math.abs(over[0]! - 140) <= 2,
    over.join(","));
 windowDestroy(glass);
+
+// A border with a radius follows the corner: the corner pixel itself stays
+// the ground, the middle of each side is the border, the inside is the ground.
+const rim = windowCreate(40, 40, "rim", false);
+clear(rim, 0, 0, 0);
+strokeRoundRect(rim, 0, 0, 40, 40, 12, 2, 255, 255, 255, 255);
+capture(rim, at("rim.bmp"));
+const rimAt = (x: number, y: number): number => bgraAt(at("rim.bmp"), x, y)[2]!;
+ok("a rounded border leaves its corner pixel clear", rimAt(0, 0) === 0, String(rimAt(0, 0)));
+ok("and draws the middle of each side", rimAt(20, 0) === 255 && rimAt(20, 39) === 255 && rimAt(0, 20) === 255 && rimAt(39, 20) === 255,
+   [rimAt(20, 0), rimAt(20, 39), rimAt(0, 20), rimAt(39, 20)].join(","));
+ok("and is as thick as it says", rimAt(20, 1) === 255 && rimAt(20, 2) === 0, String(rimAt(20, 1)) + "," + String(rimAt(20, 2)));
+ok("and bends round the corner", rimAt(4, 4) > 100 && rimAt(8, 8) === 0, String(rimAt(4, 4)) + "," + String(rimAt(8, 8)));
+windowDestroy(rim);
 
 windowDestroy(win);
 quit();

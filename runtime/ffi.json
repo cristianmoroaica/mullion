@@ -211,6 +211,24 @@
       "returns": "i32"
     },
     {
+      "name": "muStrokeRoundRect",
+      "symbol": "mu_stroke_round_rect",
+      "params": [
+        "i32",
+        "i32",
+        "i32",
+        "i32",
+        "i32",
+        "i32",
+        "i32",
+        "u8",
+        "u8",
+        "u8",
+        "u8"
+      ],
+      "returns": "i32"
+    },
+    {
       "name": "muClipSet",
       "symbol": "mu_clip_set",
       "params": [
