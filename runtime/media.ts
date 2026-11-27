@@ -12,7 +12,7 @@
 import {
   MEDIA_ENDED, MEDIA_FAILED, MEDIA_LOADING, MEDIA_PAUSED, MEDIA_PLAYING,
   errorName, mediaClose, mediaDurationMs, mediaError, mediaHeight, mediaOpen, mediaPause,
-  mediaPlay, mediaPoll, mediaPreview, mediaProbe, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaLoop, mediaPlay, mediaPoll, mediaPreview, mediaProbe, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
   mediaFrames, mediaState, mediaStill, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
   mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "./native.js";
@@ -67,6 +67,8 @@ export class Player {
   silent: boolean = false;
   /** Opened by `preview`: silent, but with its picture. */
   picture: boolean = false;
+  /** Opened by `loop`: silent, playing, and starting over at its end. */
+  looping: boolean = false;
   sawFrame: boolean = false;
 
   constructor(path: string) { this.path = path; }
@@ -184,7 +186,8 @@ export function useMediaWindow(win: number): void {
 }
 
 function tryOpen(p: Player): void {
-  const h = p.picture ? mediaPreview(mediaWindow, p.path) :
+  const h = p.looping ? mediaLoop(mediaWindow, p.path) :
+    p.picture ? mediaPreview(mediaWindow, p.path) :
     p.silent ? mediaProbe(mediaWindow, p.path) : mediaOpen(mediaWindow, p.path);
   if (h > 0) {
     p.handle = h;
@@ -229,6 +232,19 @@ export function preview(path: string): Player {
   const p = new Player(path);
   p.silent = true;
   p.picture = true;
+  players.push(p);
+  if (mediaWindow > 0) tryOpen(p);
+  return p;
+}
+
+/** Open `path` to show it the way a GIF is shown: playing as soon as it is
+ *  open, with no sound, and starting over at its end until it is disposed.
+ *  `<video src>` keeps one of these for as long as it is drawn. */
+export function loop(path: string): Player {
+  const p = new Player(path);
+  p.silent = true;
+  p.picture = true;
+  p.looping = true;
   players.push(p);
   if (mediaWindow > 0) tryOpen(p);
   return p;

@@ -28,7 +28,7 @@ import {
   wheel
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
-import { begin, flushImageErrors, imageFrameDone, useImageWindow } from "./elements.js";
+import { begin, flushImageErrors, imageFrameDone, loopFrameDone, useImageWindow } from "./elements.js";
 import { tick as mediaTick, useMediaWindow } from "./media.js";
 import {
   invokeForTest as notificationInvokeForTest,
@@ -94,7 +94,7 @@ import {
   windowVisible as nativeWindowVisible,
   windowWidth
 } from "./native.js";
-import { paint } from "./paint.js";
+import { paint, takePaintedLoops } from "./paint.js";
 import { clearAll as clearTimers, nextDelay, tick as timerTick } from "./timers.js";
 import { busy as httpBusy, tick as httpTick } from "./http.js";
 import { busy as wsBusy, closeAll as wsCloseAll, tick as wsTick } from "./ws.js";
@@ -555,6 +555,8 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   }
   // Pictures this frame did not draw may go, if the cache is over budget.
   imageFrameDone();
+  // Looping clips newly on screen start decoding; those off it for a second stop.
+  if (loopFrameDone(takePaintedLoops())) w.needsRedraw = true;
   stats.frames++;
   stats.lastFrameMs = ticks() - started;
   if (frameLog) {

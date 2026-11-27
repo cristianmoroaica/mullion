@@ -4,11 +4,21 @@
 // happens so a driven run can be checked.
 
 import { Config, run } from "../../runtime/app.js";
-import { ENDED, FAILED, LOADING, PLAYING, Player, open } from "../../runtime/media.js";
+import { ENDED, FAILED, LOADING, PLAYING, Player, count, open } from "../../runtime/media.js";
+import { loopingClipCount } from "../../runtime/elements.js";
 
 const file = process.env["MULLION_MEDIA_FILE"] ?? "";
 const waveformTest = process.env["MULLION_WAVEFORM_TEST"] !== undefined;
-const player: Player = open(file);
+// MULLION_LOOP_TEST shows the file the way a GIF is shown instead, as a
+// <video src> that plays by itself, with a button that hides it and one that
+// prints how many clips and players are held. Its own player is opened on
+// nothing, so it fails and stays out of the way.
+const loopTest = process.env["MULLION_LOOP_TEST"] !== undefined;
+let loopShown = true;
+// A second clip, laid out below the bottom of the window: never on screen,
+// so never decoded.
+const offscreen = process.env["MULLION_LOOP_OFFSCREEN"] ?? "";
+const player: Player = open(loopTest ? "" : file);
 player.onReady = () => {
   console.log("ready " + String(Math.round(player.duration() * 1000)) + "ms " +
               String(player.width()) + "x" + String(player.height()));
@@ -53,7 +63,28 @@ function status(): string {
   return String(player.width()) + " x " + String(player.height()) + (s === ENDED ? " · finished" : "");
 }
 
+function renderLoop(): number {
+  return (
+    <box style={{ padding: 16, gap: 12, background: "#1c1c22" }}>
+      {loopShown
+        ? <video src={file} style={{ width: 320, height: 240, background: "#000000", fit: "contain" }} />
+        : <box style={{ width: 320, height: 240, background: "#000000" }} />}
+      <row style={{ gap: 10 }}>
+        <button key="hide" onClick={() => { loopShown = false; }} style={{ width: 80, height: 32, radius: 6, align: "center", justify: "center",
+                                                      background: "#2c2c36", color: "#ffffff" }}>Hide</button>
+        <button key="report" onClick={() => {
+          console.log("clips " + String(loopingClipCount()) + " players " + String(count()));
+        }} style={{ width: 80, height: 32, radius: 6, align: "center", justify: "center",
+                                                      background: "#2c2c36", color: "#ffffff" }}>Report</button>
+      </row>
+      <box style={{ height: 400 }} />
+      <video src={offscreen} style={{ width: 320, height: 240, background: "#000000" }} />
+    </box>
+  );
+}
+
 function render(): number {
+  if (loopTest) return renderLoop();
   const s = player.state();
   const label = s === PLAYING ? "Pause" : (s === ENDED ? "Replay" : "Play");
   const duration = player.duration();

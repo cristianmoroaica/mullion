@@ -49,6 +49,15 @@ function blit(win: number, tag: number, handle: number, x: number, y: number, w:
   else imageDraw(win, handle, x, y, w, h, sx, sy, sw, sh, alpha);
 }
 
+// The files of the `<video src>` clips this paint drew on screen, for the
+// element bookkeeping to keep decoding and to start the ones newly shown.
+let paintedLoops: string[] = [];
+export function takePaintedLoops(): string[] {
+  const out = paintedLoops;
+  paintedLoops = [];
+  return out;
+}
+
 class ClipRect {
   x: number; y: number; w: number; h: number;
   constructor(x: number, y: number, w: number, h: number) {
@@ -93,6 +102,10 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
                  s.borderColor.r, s.borderColor.g, s.borderColor.b, fade(s.borderColor.a));
   }
 
+  if (node.tag === TAG_VIDEO && node.loopSrc.length > 0 &&
+      y < clip.y + clip.h && y + node.h > clip.y && node.x < clip.x + clip.w && node.x + node.w > clip.x) {
+    paintedLoops.push(node.loopSrc);
+  }
   if ((node.tag === TAG_IMAGE || node.tag === TAG_VIDEO) && node.image >= 0) {
     const boxX = x + s.padLeft;
     const boxY = y + s.padTop;

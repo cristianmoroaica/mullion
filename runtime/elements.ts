@@ -15,10 +15,10 @@ import {
 } from "./dom.js";
 import {
   errorName, imageBytes, imageClose, imageFrames, imageHeight, imageSourceHeight, imageSourceWidth, imageTry,
-  imageTryWithin, imageWidth,
+  imageTryWithin, imageWidth, nowMs,
 } from "./native.js";
 import { fontScale } from "./fonts.js";
-import { Player } from "./media.js";
+import { Player, loop as mediaLoopPlayer } from "./media.js";
 
 let current: Tree = new Tree();
 
@@ -403,6 +403,75 @@ export function video(style: Style, key: string, player: Player): number {
   n.imgW = player.width();
   n.imgH = player.height();
   return attach(id, key, []);
+}
+
+/** A clip that plays by itself, silent and over and over, as a GIF does: a
+ *  `<video src>`. Its player is opened once a paint has drawn it on screen,
+ *  so a chat full of GIFs decodes only the ones in view, and shared by every
+ *  element showing the same file. A clip off screen for a second has its
+ *  player disposed; one no longer built for a second is forgotten. */
+class LoopingClip {
+  src: string;
+  player: Player | null = null;
+  builtAt: number = 0;
+  shownAt: number = 0;
+  constructor(src: string) { this.src = src; }
+}
+const loopingClips: LoopingClip[] = [];
+const LOOP_IDLE_MS = 1000;
+
+export function loopVideo(style: Style, key: string, src: string): number {
+  let clip: LoopingClip | null = null;
+  for (let i = 0; i < loopingClips.length; i++) {
+    if (loopingClips[i]!.src === src) { clip = loopingClips[i]!; break; }
+  }
+  if (clip === null) {
+    clip = new LoopingClip(src);
+    loopingClips.push(clip);
+  }
+  clip.builtAt = nowMs();
+  const t = current;
+  const id = t.create(TAG_VIDEO, style);
+  const n = t.node(id);
+  const player = clip.player;
+  if (player !== null) {
+    n.image = player.handle;
+    n.imgW = player.width();
+    n.imgH = player.height();
+  }
+  n.loopSrc = src;
+  return attach(id, key, []);
+}
+
+/** Clips `<video src>` is decoding now, for leak checks. */
+export function loopingClipCount(): number {
+  let n = 0;
+  for (let i = 0; i < loopingClips.length; i++) {
+    if (loopingClips[i]!.player !== null) n++;
+  }
+  return n;
+}
+
+/** After a paint, given the clips it drew on screen: start the ones newly in
+ *  view, and let go of those off screen or gone for a while. Returns whether
+ *  a player was opened, which the next frame has to show. */
+export function loopFrameDone(painted: string[]): boolean {
+  const now = nowMs();
+  let opened = false;
+  for (let i = loopingClips.length - 1; i >= 0; i--) {
+    const clip = loopingClips[i]!;
+    if (painted.indexOf(clip.src) >= 0) {
+      clip.shownAt = now;
+      if (clip.player === null) { clip.player = mediaLoopPlayer(clip.src); opened = true; }
+    }
+    const player = clip.player;
+    if (player !== null && now - clip.shownAt >= LOOP_IDLE_MS) {
+      player.dispose();
+      clip.player = null;
+    }
+    if (clip.player === null && now - clip.builtAt >= LOOP_IDLE_MS) loopingClips.splice(i, 1);
+  }
+  return opened;
 }
 
 export function positionOf(name: string): number {

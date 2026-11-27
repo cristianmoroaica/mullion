@@ -178,9 +178,10 @@ interface ImageProps extends BaseProps {
  *  the element draws whatever frame the player is showing and lays out like
  *  an image: the frame's own size unless a size is imposed, then `fit`. An
  *  audio-only player, or one still loading, paints only the background. */
-interface VideoProps extends BaseProps {
-  player: { handle: number };
-}
+/** A picture from a player the app owns (`player`), or a clip that plays by
+ *  itself, silent and over and over, the way a GIF does (`src`). Give one of
+ *  the two. */
+type VideoProps = BaseProps & ({ player: { handle: number }; src?: never } | { src: string; player?: never });
 
 /** A menu or picker floated above everything else, next to the element whose
  *  `key` is `anchor`. It takes no room in its parent and no scroll view clips

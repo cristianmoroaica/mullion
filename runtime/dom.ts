@@ -210,6 +210,9 @@ export class Node {
   imgY: number = 0;
   imgW: number = 0;
   imgH: number = 0;
+  /** For a TAG_VIDEO that plays by itself (`<video src>`): its file. Paint
+   *  notes it when it is on screen, and only then is its clip decoded. */
+  loopSrc: string = "";
 
   /** For TAG_POPOVER: the key of the node it floats next to, the side and
    *  edge it prefers, and the handler that closes it. `detached` is set by

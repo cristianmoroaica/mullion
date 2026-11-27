@@ -12,7 +12,7 @@ import {
 import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
   mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
-  mediaProbe, mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaLoop, mediaProbe, mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
   mediaState, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
   mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "../../runtime/native.js";
@@ -263,6 +263,27 @@ ok("its waveform is refused too", mediaWaveformStart(list, 16) !== 0 ||
    until(list, () => mediaWaveformState(list) === -1, 5000), String(mediaWaveformState(list)));
 mediaClose(list);
 
+// --- a clip that loops, as a GIF does: playing at once, silent, and starting
+// over at its end instead of stopping there.
+const looping = mediaLoop(win, at("clip.mp4"));
+ok("a looping clip opens", looping > 0, String(looping));
+ok("and plays by itself", until(looping, () => mediaState(looping) === MEDIA_PLAYING && mediaTimeMs(looping) > 200, 3000),
+   "state " + String(mediaState(looping)) + " at " + String(mediaTimeMs(looping)));
+ok("its first frame arrives", until(looping, () => mediaFrames(looping) > 0, 3000), String(mediaFrames(looping)));
+let wrapped = false;
+let endedOnce = false;
+let latest = 0;
+until(looping, () => {
+  const t = mediaTimeMs(looping);
+  if (mediaState(looping) === MEDIA_ENDED) endedOnce = true;
+  if (t > 1200) latest = t;
+  if (latest > 0 && t < 600) wrapped = true;
+  return wrapped;
+}, 5000);
+ok("past its end it starts over", wrapped, "latest " + String(latest) + " now " + String(mediaTimeMs(looping)));
+ok("and never reports the end", !endedOnce && mediaState(looping) === MEDIA_PLAYING, String(mediaState(looping)));
+ok("a looping clip closes", mediaClose(looping) === 0, "");
+
 // --- disposal and limits
 const cancelledWave = mediaOpen(win, at("clip.mp4"));
 ok("a disposable waveform worker starts", mediaWaveformStart(cancelledWave, 64) === 0, "");
@@ -272,11 +293,11 @@ ok("closing works", mediaClose(clip) === 0, "");
 ok("a closed handle is stale", mediaState(clip) === ERR_HANDLE && mediaClose(clip) === ERR_HANDLE, String(mediaState(clip)));
 ok("nothing is left open", mediaCount() === 0, String(mediaCount()));
 const many: number[] = [];
-for (let i = 0; i < 8; i++) many.push(mediaOpen(win, at("tone.ogg")));
-ok("eight players open at once", many[7]! > 0, String(many[7]!));
-ok("a ninth is refused as full", mediaOpen(win, at("tone.ogg")) === ERR_FULL, "");
-for (let i = 0; i < 8; i++) mediaClose(many[i]!);
-ok("all eight close", mediaCount() === 0, String(mediaCount()));
+for (let i = 0; i < 16; i++) many.push(mediaProbe(win, at("tone.ogg")));
+ok("sixteen players open at once", many[15]! > 0, String(many[15]!));
+ok("a seventeenth is refused as full", mediaProbe(win, at("tone.ogg")) === ERR_FULL, "");
+for (let i = 0; i < 16; i++) mediaClose(many[i]!);
+ok("all sixteen close", mediaCount() === 0, String(mediaCount()));
 ok("a stale window is refused", mediaOpen(9999, at("tone.ogg")) === ERR_HANDLE, "");
 
 windowDestroy(other);

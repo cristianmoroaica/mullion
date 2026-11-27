@@ -71,6 +71,18 @@ check "the last frame stays after the end" "$(hue "$dir/app-end.bmp" 176 136)" "
 check "no runtime errors" "$(cat "$dir/app-err")" ""
 
 echo
+echo "media: a clip that loops, as a GIF does"
+# The clip is drawn at (16,16) 320x240; Hide is at (16,268) 80x32, Report
+# next to it. Red for the first second, blue for the second, then red again.
+out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_MEDIA_TEST=1 MULLION_LOOP_TEST=1 MULLION_MEDIA_FILE="$dir/clip.mp4" MULLION_LOOP_OFFSCREEN="$dir/clip.webm" \
+  MULLION_DRIVE="wait:1000|click:146,284|wait:900|shot:$dir/loop-blue.bmp|wait:1000|shot:$dir/loop-again.bmp|click:56,284|wait:1500|wait:50|click:146,284" \
+  MULLION_EXIT_AFTER=30 timeout 60 "$repo/out/player" 2>"$dir/app-err")
+check "a clip on screen plays, one off screen does not" "$(echo "$out" | grep "^clips" | head -1)" "clips 1 players 2"
+check "it plays by itself" "$(hue "$dir/loop-blue.bmp" 176 136)" "b"
+check "and starts over at its end" "$(hue "$dir/loop-again.bmp" 176 136)" "r"
+check "hidden, it lets its player go" "$(echo "$out" | grep "^clips" | sed -n 2p)" "clips 0 players 1"
+
+echo
 echo "media: audio in the app"
 out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_MEDIA_TEST=1 MULLION_MEDIA_FILE="$dir/tone.ogg" \
   MULLION_DRIVE="wait:1500|click:56,297|wait:3000|shot:$dir/app-audio.bmp" \

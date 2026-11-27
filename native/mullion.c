@@ -45,7 +45,7 @@
 #define MU_MAX_FONT   32
 #define MU_MAX_IMAGE  256
 #define MU_MAX_DIALOG 8
-#define MU_MAX_MEDIA  8
+#define MU_MAX_MEDIA  16
 #define MU_MAX_RECORD 4
 #define MU_MAX_TEST_NOTIFICATION 16
 #define MU_MAX_TRAY   4
@@ -2088,7 +2088,8 @@ static void media_release(MuMedia *m) {
 // starts as soon as they are. The demuxer's read-ahead is capped so a long
 // file never grows the process with it.
 // `quiet`: 0 a player; 1 measured only, no sound device and no picture; 2 no
-// sound device but a picture, for taking a still.
+// sound device but a picture, for taking a still; 3 a picture only, playing
+// from the start and over again, as a GIF does.
 static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) {
   MuWin *ws = win_of(win);
   if (!ws) return MU_ERR_HANDLE;
@@ -2153,7 +2154,14 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   mpv_set_option_string(h, "demuxer-max-back-bytes", "1048576");
   if (quiet || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
   if (quiet == 1) mpv_set_option_string(h, "vid", "no");
-  if (quiet == 2) mpv_set_option_string(h, "aid", "no");
+  if (quiet >= 2) mpv_set_option_string(h, "aid", "no");
+  if (quiet == 3) {
+    // A clip that loops is a few seconds shown small, so it gets one decoding
+    // thread and starts playing as soon as it is open.
+    mpv_set_option_string(h, "loop-file", "inf");
+    mpv_set_option_string(h, "vd-lavc-threads", "1");
+    mpv_set_option_string(h, "pause", "no");
+  }
   mpv_request_log_messages(h, "no");
   if (mpv_initialize(h) < 0) { mpv_terminate_destroy(h); return MU_ERR_PLATFORM; }
 
@@ -2197,6 +2205,12 @@ int mu_media_probe(int win, const uint8_t *path, size_t len) {
 // device. For taking a still with mu_media_still.
 int mu_media_preview(int win, const uint8_t *path, size_t len) {
   return media_open_with(win, path, len, 2);
+}
+
+// Open a clip to show the way a GIF is shown: playing at once, silent, and
+// starting over at its end for as long as it is open.
+int mu_media_loop(int win, const uint8_t *path, size_t len) {
+  return media_open_with(win, path, len, 3);
 }
 
 // The frame the player is showing, as a new image no larger than `max_side`
