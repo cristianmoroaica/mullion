@@ -1762,8 +1762,28 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   mpv_set_option_string(h, "sub-auto", "no");
   mpv_set_option_string(h, "audio-file-auto", "no");
   mpv_set_option_string(h, "cover-art-auto", "no");
-  mpv_set_option_string(h, "demuxer-max-bytes", "33554432");
-  mpv_set_option_string(h, "demuxer-max-back-bytes", "8388608");
+  // A player is a picture and a clock inside an app, not mpv's own window:
+  // none of its scripts (on-screen controller, stats, console, menus) and no
+  // key bindings. Each is a Lua state and a thread a chat would otherwise
+  // carry for every clip it has open.
+  mpv_set_option_string(h, "load-scripts", "no");
+  mpv_set_option_string(h, "osc", "no");
+  mpv_set_option_string(h, "load-stats-overlay", "no");
+  mpv_set_option_string(h, "load-console", "no");
+  mpv_set_option_string(h, "load-select", "no");
+  mpv_set_option_string(h, "load-positioning", "no");
+  mpv_set_option_string(h, "load-commands", "no");
+  mpv_set_option_string(h, "load-context-menu", "no");
+  mpv_set_option_string(h, "load-auto-profiles", "no");
+  mpv_set_option_string(h, "input-default-bindings", "no");
+  // Decoding defaults to a thread per core, up to 16, each holding frames of
+  // its own. Four keep up with a phone's video in software and hold a quarter
+  // of the frames.
+  mpv_set_option_string(h, "vd-lavc-threads", "4");
+  // The file is local, so reading ahead buys nothing a disk read would not:
+  // a few seconds of a phone clip ahead, one behind for a short seek back.
+  mpv_set_option_string(h, "demuxer-max-bytes", "8388608");
+  mpv_set_option_string(h, "demuxer-max-back-bytes", "1048576");
   if (quiet || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
   if (quiet == 1) mpv_set_option_string(h, "vid", "no");
   if (quiet == 2) mpv_set_option_string(h, "aid", "no");
