@@ -372,6 +372,11 @@ int mu_font_open(const uint8_t *name, size_t len, int size_pt) {
     if (s->used) continue;
     s->f = TTF_OpenFont(path, (float)size_pt);
     if (!s->f) return MU_ERR_PLATFORM;
+    // Normal hinting snaps every glyph's advance to a whole pixel, so at body
+    // sizes the gaps between letters and words come out uneven ("ia pica in").
+    // Light hinting keeps the vertical fitting that makes text crisp and
+    // places glyphs at fractions of a pixel along the line.
+    TTF_SetFontHinting(s->f, TTF_HINTING_LIGHT_SUBPIXEL);
     s->fallbacks = NULL;
     s->line_height = TTF_GetFontHeight(s->f);
     s->size = size_pt;
@@ -435,6 +440,8 @@ int mu_font_add_fallback_path(int font, const uint8_t *name, size_t len, int siz
   if (resolved != MU_OK) return resolved;
   TTF_Font *fallback = TTF_OpenFont(path, (float)size_pt);
   if (!fallback) return MU_ERR_PLATFORM;
+  // Spaced like the primary it stands in for (see mu_font_open).
+  TTF_SetFontHinting(fallback, TTF_HINTING_LIGHT_SUBPIXEL);
   int adopted = font_adopt_fallback(primary, fallback);
   if (adopted != MU_OK) TTF_CloseFont(fallback);
   return adopted;
