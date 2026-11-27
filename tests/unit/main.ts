@@ -629,6 +629,33 @@ function testNestedRowsWrapOnce(): void {
   ok("the bodies did wrap", second.node(6).lines.length > 1);
 }
 
+// ---- a strip of a set height under a long list keeps its height: the list,
+// which has none, gives way first. Shrunk in proportion to their sizes, the
+// strip lost nearly all of its 112 to a list five thousand tall.
+function testSizedScrollKeepsHeightUnderLongList(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  const list = t.create(TAG_SCROLL, styled());
+  t.node(list).style.grow = 1;
+  const tall = makeBox(t, styled());
+  t.node(tall).style.height = 5000;
+  t.append(list, tall);
+  const strip = t.create(TAG_SCROLL, styled());
+  t.node(strip).style.height = 112;
+  const tile = makeBox(t, styled());
+  t.node(tile).style.height = 92;
+  t.append(strip, tile);
+  const composer = makeBox(t, styled());
+  t.node(composer).style.height = 56;
+  t.append(root, list);
+  t.append(root, strip);
+  t.append(root, composer);
+  layout(t, 400, 600);
+  eq("the strip keeps its set height", t.node(strip).h, 112);
+  eq("the list takes what is left", t.node(list).h, 600 - 112 - 56);
+}
+
 // ---- a pane that contains a scroll can shrink, so its footer stays put.
 // The pane itself does not clip, but the list inside it does, and that is what
 // has to give way when the content is taller than the window. Charging the pane
@@ -683,6 +710,7 @@ testRowChildWrapsAtFinalWidth();
 testWrapReuseAcrossFrames();
 testNestedRowsWrapOnce();
 testScrollAbsorbsSoSiblingsSurvive();
+testSizedScrollKeepsHeightUnderLongList();
 testPaddingAndGap();
 testAlignCenter();
 testJustifyBetween();

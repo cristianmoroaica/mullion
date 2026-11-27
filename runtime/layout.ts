@@ -528,66 +528,74 @@ function mainSizes(t: Tree, n: Node, kids: number[], row: boolean, innerMain: nu
     // defeats clipping and makes a scroll container unscrollable: its height
     // equals its content height, so the overflow is always zero.
     let deficit = -free;
-    const room: number[] = [];
-    let shrinkable = 0;
-    for (let i = 0; i < kids.length; i++) {
-      const kn = t.node(kids[i]!);
-      const ks = kn.style;
-      const declared = row ? ks.minWidth : ks.minHeight;
-      // CSS calls this `min-height: auto`: an item will not shrink below its own
-      // content unless it is something that clips. Without it, squeezing a long
-      // list flattens the header and the toolbar along with it, because every
-      // sibling looks equally shrinkable.
-      const clips = kn.tag === TAG_SCROLL || ks.clip;
-      const fixed = row ? ks.width : ks.height;
-      // Along a row the floor is min-content: text is allowed to re-wrap
-      // narrower rather than force the row to overflow. Along a column the
-      // floor is the height of the parts that cannot give way, which is not the
-      // same as the whole content height: a pane holding a header, a scrolling
-      // list and a composer must be able to shrink, because the list inside it
-      // can. Using the content height instead is the mistake CSS makes people
-      // fix by hand with `min-height: 0`, and here it pushed the composer off
-      // the bottom of the window whenever a thread was long enough.
-      const content = row ? minContentW(t, kids[i]!) + ks.padLeft + ks.padRight
-                          : minContentH(t, kids[i]!) + ks.padTop + ks.padBottom;
-      let min = declared;
-      if (clips) {
-        // A clipping box is allowed to shrink to nothing: that is what makes it
-        // a viewport rather than a wrapper, and it is the only child that should
-        // absorb an overflowing list.
-      } else if (fixed !== AUTO) {
-        // An explicit size is a promise. CSS would shrink it anyway and make you
-        // write flex-shrink: 0; here `height: 40` simply means 40.
-        min = base[i]!;
-      } else if (content > min) {
-        min = content;
-      }
-      if (min > base[i]!) min = base[i]!;
-      const r = base[i]! - min;
-      room.push(r > 0 ? r : 0);
-      shrinkable += r > 0 ? r : 0;
-    }
-    if (shrinkable > 0) {
-      const wanted = deficit < shrinkable ? deficit : shrinkable;
-      let taken = 0;
+    // Two passes. In the first, a clipping box with a set size keeps it, so an
+    // unsized list gives way before a strip of tiles 112 high under it: shrunk
+    // in proportion, the strip lost nearly all of its height to a long chat.
+    // Only what is still over is taken from such boxes in the second pass.
+    for (let pass = 0; pass < 2 && deficit > 0; pass++) {
+      const room: number[] = [];
+      let shrinkable = 0;
       for (let i = 0; i < kids.length; i++) {
-        if (room[i]! === 0) continue;
-        let share = Math.floor(wanted * room[i]! / shrinkable);
-        if (share > room[i]!) share = room[i]!;
-        base[i] = base[i]! - share;
-        room[i] = room[i]! - share;
-        taken += share;
+        const kn = t.node(kids[i]!);
+        const ks = kn.style;
+        const declared = row ? ks.minWidth : ks.minHeight;
+        // CSS calls this `min-height: auto`: an item will not shrink below its own
+        // content unless it is something that clips. Without it, squeezing a long
+        // list flattens the header and the toolbar along with it, because every
+        // sibling looks equally shrinkable.
+        const clips = kn.tag === TAG_SCROLL || ks.clip;
+        const fixed = row ? ks.width : ks.height;
+        // Along a row the floor is min-content: text is allowed to re-wrap
+        // narrower rather than force the row to overflow. Along a column the
+        // floor is the height of the parts that cannot give way, which is not the
+        // same as the whole content height: a pane holding a header, a scrolling
+        // list and a composer must be able to shrink, because the list inside it
+        // can. Using the content height instead is the mistake CSS makes people
+        // fix by hand with `min-height: 0`, and here it pushed the composer off
+        // the bottom of the window whenever a thread was long enough.
+        const content = row ? minContentW(t, kids[i]!) + ks.padLeft + ks.padRight
+                            : minContentH(t, kids[i]!) + ks.padTop + ks.padBottom;
+        let min = declared;
+        if (clips) {
+          // A clipping box is allowed to shrink to nothing: that is what makes it
+          // a viewport rather than a wrapper, and it is the only child that should
+          // absorb an overflowing list. One with a set size only once those
+          // without one have given all they can.
+          if (pass === 0 && fixed !== AUTO) min = base[i]!;
+        } else if (fixed !== AUTO) {
+          // An explicit size is a promise. CSS would shrink it anyway and make you
+          // write flex-shrink: 0; here `height: 40` simply means 40.
+          min = base[i]!;
+        } else if (content > min) {
+          min = content;
+        }
+        if (min > base[i]!) min = base[i]!;
+        const r = base[i]! - min;
+        room.push(r > 0 ? r : 0);
+        shrinkable += r > 0 ? r : 0;
       }
-      // Integer division leaves a few pixels behind; hand them to whoever still
-      // has room rather than letting the row overflow by a rounding error.
-      for (let i = 0; i < kids.length && taken < wanted; i++) {
-        const extra = wanted - taken;
-        const give = extra < room[i]! ? extra : room[i]!;
-        base[i] = base[i]! - give;
-        room[i] = room[i]! - give;
-        taken += give;
+      if (shrinkable > 0) {
+        const wanted = deficit < shrinkable ? deficit : shrinkable;
+        let taken = 0;
+        for (let i = 0; i < kids.length; i++) {
+          if (room[i]! === 0) continue;
+          let share = Math.floor(wanted * room[i]! / shrinkable);
+          if (share > room[i]!) share = room[i]!;
+          base[i] = base[i]! - share;
+          room[i] = room[i]! - share;
+          taken += share;
+        }
+        // Integer division leaves a few pixels behind; hand them to whoever still
+        // has room rather than letting the row overflow by a rounding error.
+        for (let i = 0; i < kids.length && taken < wanted; i++) {
+          const extra = wanted - taken;
+          const give = extra < room[i]! ? extra : room[i]!;
+          base[i] = base[i]! - give;
+          room[i] = room[i]! - give;
+          taken += give;
+        }
+        deficit -= taken;
       }
-      deficit -= taken;
     }
     free = -deficit;
   }
