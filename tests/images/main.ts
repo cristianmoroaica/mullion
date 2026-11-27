@@ -5,6 +5,7 @@ import { init, quit, windowCreate, windowDestroy } from "../../runtime/native.js
 import { imageTry, imageWidth, imageHeight, imageClose, imageCount, imageDecode } from "../../runtime/native.js";
 import { imageTryWithin, imageSourceWidth, imageSourceHeight, imageBytes } from "../../runtime/native.js";
 import { ERR_DECODE, ERR_IO, ERR_LIMIT } from "../../runtime/native.js";
+import { capture, clear, imageAnimDue, imageDraw, imageFrames, nowMs } from "../../runtime/native.js";
 import { Style, Tree } from "../../runtime/dom.js";
 import {
   begin, flushImageErrors, image, imageCacheBytes, imageFrameDone, imageOnError, imageStatus, keepImage,
@@ -165,6 +166,82 @@ frame((ft: Tree) => []);
 frame((ft: Tree) => []);
 ok("a kept picture is never let go, the rest go once nothing draws them",
    imageCacheBytes() === 1000 * 800 * 4 && imageWidth(still) === 1000, String(imageCacheBytes()));
+
+// Animations: every frame is kept, and the one drawn is the one the clock is
+// on, counted from the first time the picture is drawn.
+function frameCount(name: string): number {
+  const handle = imageTry(win, at(name));
+  if (handle <= 0) return handle;
+  const n = imageFrames(handle);
+  imageClose(handle);
+  return n;
+}
+ok("a GIF that moves keeps both its frames", frameCount("anim.gif") === 2, String(frameCount("anim.gif")));
+ok("an animated WebP keeps both its frames", frameCount("anim.webp") === 2, String(frameCount("anim.webp")));
+ok("an APNG keeps both its frames", frameCount("anim.png") === 2, String(frameCount("anim.png")));
+ok("a still GIF is one frame", frameCount("good.gif") === 1, String(frameCount("good.gif")));
+ok("a still PNG is one frame", frameCount("good.png") === 1, String(frameCount("good.png")));
+
+// One pixel of a capture, as "r", "g", "b", "w" (white) or "k" (black).
+function hueAt(path: string, x: number, y: number): string {
+  const b = readFileSync(path);
+  const offset = b.readUInt32LE(10);
+  const width = b.readInt32LE(18);
+  const height = b.readInt32LE(22);
+  const bytes = b.readUInt16LE(28) / 8;
+  const row = height > 0 ? height - 1 - y : y;
+  const at = offset + row * Math.ceil(width * bytes / 4) * 4 + x * bytes;
+  const blue = b[at]!, green = b[at + 1]!, red = b[at + 2]!;
+  if (red > 200 && green > 200 && blue > 200) return "w";
+  if (red < 40 && green < 40 && blue < 40) return "k";
+  if (red > green && red > blue) return "r";
+  return blue > green ? "b" : "g";
+}
+function waitMs(ms: number): void {
+  const until = nowMs() + ms;
+  while (nowMs() < until) { /* the clock is all an animation follows */ }
+}
+function shot(img: number, r: number, g: number, b: number, name: string): string {
+  clear(win, r, g, b);
+  imageDraw(win, img, 0, 0, 20, 10, 0, 0, 0, 0, 255);
+  capture(win, at(name));
+  return hueAt(at(name), 5, 5);
+}
+
+ok("nothing drawn, nothing due", imageAnimDue(win) < 0, String(imageAnimDue(win)));
+for (const name of ["anim.gif", "anim.webp", "anim.png"]) {
+  const moving = imageTry(win, at(name));
+  ok(name + " shows its first frame first", shot(moving, 0, 0, 0, "first.bmp") === "r", "");
+  const due = imageAnimDue(win);
+  ok(name + " drawn says when its next frame is due", due >= 0 && due <= 100, String(due));
+  ok(name + " asked once, forgets", imageAnimDue(win) < 0, "");
+  waitMs(130);
+  ok(name + " shows its second frame a tenth of a second on", shot(moving, 0, 0, 0, "second.bmp") === "b", "");
+  waitMs(100);
+  ok(name + " starts over after its last frame", shot(moving, 0, 0, 0, "again.bmp") === "r", "");
+  imageClose(moving);
+  imageAnimDue(win);
+}
+const clearFirst = imageTry(win, at("clear.webp"));
+ok("a clear frame shows what is behind it", shot(clearFirst, 255, 255, 255, "clear.bmp") === "w", "");
+waitMs(230);
+ok("and the next frame is painted over it", shot(clearFirst, 255, 255, 255, "lime.bmp") === "g", "");
+imageClose(clearFirst);
+const stillOne = imageTry(win, at("good.png"));
+imageAnimDue(win);
+shot(stillOne, 0, 0, 0, "still.bmp");
+ok("a still picture asks for no frames", imageAnimDue(win) < 0, "");
+imageClose(stillOne);
+
+// An animation decoded for a small box keeps frames of that size only.
+const tileAnim = imageTryWithin(win, at("anim.gif"), 10, 5);
+ok("an animation for a box keeps frames that cover it",
+   tileAnim > 0 && imageWidth(tileAnim) === 10 && imageHeight(tileAnim) === 5 && imageSourceWidth(tileAnim) === 20,
+   String(tileAnim));
+ok("and holds the bytes of every frame", tileAnim > 0 && imageBytes(tileAnim) === 10 * 5 * 4 * 3, String(imageBytes(tileAnim)));
+if (tileAnim > 0) imageClose(tileAnim);
+const animSt = (() => { frame((ft: Tree) => [image(s, "moving", at("anim.png"))]); return imageStatus(at("anim.png")); })();
+ok("status says a picture moves", animSt.ready && animSt.frames === 2, String(animSt.frames));
 
 windowDestroy(win);
 quit();

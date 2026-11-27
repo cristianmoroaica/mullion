@@ -403,6 +403,8 @@
     { "name": "muImageSourceWidth", "symbol": "mu_image_source_width", "params": ["i32"], "returns": "i32" },
     { "name": "muImageSourceHeight", "symbol": "mu_image_source_height", "params": ["i32"], "returns": "i32" },
     { "name": "muImageBytes", "symbol": "mu_image_bytes", "params": ["i32"], "returns": "i32" },
+    { "name": "muImageFrames", "symbol": "mu_image_frames", "params": ["i32"], "returns": "i32" },
+    { "name": "muImageAnimDue", "symbol": "mu_image_anim_due", "params": ["i32"], "returns": "i32" },
     {
       "name": "muImageDraw",
       "symbol": "mu_image_draw",
@@ -775,6 +777,7 @@
     "mpv",
     "avformat",
     "avcodec",
-    "avutil"
+    "avutil",
+    "swscale"
   ]
 }

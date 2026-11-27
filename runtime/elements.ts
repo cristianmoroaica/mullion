@@ -14,7 +14,7 @@ import {
   TextSpan, Tree, hexColor
 } from "./dom.js";
 import {
-  errorName, imageBytes, imageClose, imageHeight, imageSourceHeight, imageSourceWidth, imageTry,
+  errorName, imageBytes, imageClose, imageFrames, imageHeight, imageSourceHeight, imageSourceWidth, imageTry,
   imageTryWithin, imageWidth,
 } from "./native.js";
 import { fontScale } from "./fonts.js";
@@ -180,6 +180,7 @@ class CachedImage {
   w: number = 0;           // texture pixels
   h: number = 0;
   bytes: number = 0;
+  frames: number = 1;      // more than one: an animation, which plays where drawn
   err: string = "";
   used: number = 0;        // the frame that last drew it
   kept: boolean = false;   // from keepImage: not reloadable, never dropped
@@ -190,6 +191,7 @@ const cached: CachedImage[] = [];
 // lays out by imageStatus() does not see it change while it reloads.
 const knownW = new Map<string, number>();
 const knownH = new Map<string, number>();
+const knownFrames = new Map<string, number>();
 let imgWindow = 0;
 let imageFrame = 1;
 let imageBytesHeld = 0;
@@ -213,6 +215,8 @@ export class ImageStatus {
   ready: boolean = false;
   width: number = 0;
   height: number = 0;
+  /** 1 for a still picture; more for one that moves. */
+  frames: number = 1;
   error: string = "";
 }
 
@@ -224,6 +228,7 @@ export function imageStatus(src: string): ImageStatus {
     st.ready = true;
     st.width = w;
     st.height = h;
+    st.frames = knownFrames.get(src) ?? 1;
     return st;
   }
   for (let i = 0; i < cached.length; i++) {
@@ -360,6 +365,7 @@ export function imageOnError(style: Style, key: string, src: string,
       e.w = imageWidth(handle);
       e.h = imageHeight(handle);
       e.bytes = imageBytes(handle);
+      e.frames = imageFrames(handle);
       // A picture no larger than its box was kept whole and covers any box.
       if (e.w === imageSourceWidth(handle) && e.h === imageSourceHeight(handle)) {
         e.coverW = 0;
@@ -367,6 +373,7 @@ export function imageOnError(style: Style, key: string, src: string,
       }
       knownW.set(src, imageSourceWidth(handle));
       knownH.set(src, imageSourceHeight(handle));
+      knownFrames.set(src, e.frames);
     } else {
       e.err = errorName(handle);
       if (onError !== null) imgErrors.push(new ImageError(onError, e.err));

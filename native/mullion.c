@@ -23,6 +23,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/samplefmt.h>
+#include <libswscale/swscale.h>
 #include <webp/demux.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -97,6 +98,7 @@ typedef struct {
   Uint32        id;      // SDL window id, for routing events
   int           gen;
   int           used;
+  Uint64        anim_at; // when an animation drawn since the last ask shows its next frame; 0 none
 } MuWin;
 
 // Trays and their entries have native ownership but the same stale-handle
@@ -175,6 +177,7 @@ typedef struct {
   int          src_w, src_h;  // the picture's own, before any shrinking
   size_t       bytes;
   int          used;
+  struct MuAnim *anim;        // every frame of an animated picture; NULL for a still one
 } MuImage;
 
 static MuImage g_image[MU_MAX_IMAGE];
@@ -256,6 +259,7 @@ int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int r
     // vsync is the frame clock; the TS loop never sleeps by hand.
     SDL_SetRenderVSync(s->r, 1);
     s->id   = SDL_GetWindowID(s->w);
+    s->anim_at = 0;
     s->used = 1;
     s->gen++;
     return mu_pack(i, s->gen);
@@ -659,11 +663,14 @@ static Uint64 hash_run(const uint8_t *t, size_t len, int font, Uint32 colour) {
   return h;
 }
 
+static void anim_free(struct MuAnim *a);
+
 static void image_drop_win(int win) {
   for (int i = 0; i < MU_MAX_IMAGE; i++)
     if (g_image[i].used && g_image[i].win == win) {
       SDL_DestroyTexture(g_image[i].tex);
-      g_image[i].used = 0; g_image[i].tex = NULL;
+      anim_free(g_image[i].anim);
+      g_image[i].used = 0; g_image[i].tex = NULL; g_image[i].anim = NULL;
     }
 }
 
@@ -869,6 +876,7 @@ static int image_adopt_within(MuWin *ws, int win, unsigned char *px, int w, int 
     g_image[i].w = tw; g_image[i].h = th;
     g_image[i].src_w = w; g_image[i].src_h = h;
     g_image[i].bytes = (size_t)tw * (size_t)th * 4u;
+    g_image[i].anim = NULL;
     g_image[i].gen = (g_image[i].gen + 1) & 0x7ffff;
     g_image[i].used = 1;
     return mu_pack(i, g_image[i].gen);
@@ -974,6 +982,269 @@ static int image_decode(const uint8_t *bytes, size_t len, unsigned char **out, i
   return MU_OK;
 }
 
+
+// ------------------------------------------------------------ animations
+// An animated picture -- a GIF, an APNG, an animated WebP -- keeps every frame
+// in memory, decoded once at the size it is shown, and its texture is
+// rewritten with the frame the clock is on each time the picture is drawn.
+// Drawing one also notes when its next frame is due, so the loop can wake for
+// it; a picture nobody draws costs no wakes and no uploads.
+//
+// Frames are no larger than MU_ANIM_MAX_SIDE on their longer side (a sticker
+// or a GIF in a chat is shown far smaller) nor than the box they cover, and
+// one animation holds at most MU_ANIM_BUDGET bytes of them: frames past it
+// are left out and the animation loops over the ones that fit.
+#define MU_ANIM_MAX_SIDE   512
+#define MU_ANIM_BUDGET     (48u << 20)
+#define MU_ANIM_MAX_FRAMES 2000
+
+typedef struct MuAnim {
+  unsigned char *px;      // `frames` frames of w*h*4 bytes, one after another
+  int           *end_ms;  // when each frame gives way, counted from the start of a loop
+  int            frames;
+  int            total_ms;
+  int            shown;   // the frame the texture holds
+  Uint64         t0;      // when the first loop started; 0 until first drawn
+} MuAnim;
+
+static void anim_free(MuAnim *a) {
+  if (!a) return;
+  free(a->px);
+  free(a->end_ms);
+  free(a);
+}
+
+static uint32_t be32(const uint8_t *b) {
+  return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+}
+
+// An APNG says so in an acTL chunk ahead of its first IDAT; a PNG without one,
+// or with a single frame, is a still picture.
+static int png_animated(const uint8_t *b, size_t len) {
+  if (len < 8 || memcmp(b, "\x89PNG\r\n\x1a\n", 8) != 0) return 0;
+  size_t at = 8;
+  while (at + 12 <= len) {
+    uint32_t n = be32(b + at);
+    const uint8_t *type = b + at + 4;
+    if (memcmp(type, "IDAT", 4) == 0) return 0;
+    if (memcmp(type, "acTL", 4) == 0) return n >= 8 && at + 16 <= len && be32(b + at + 8) > 1;
+    if (n > len - at - 12) return 0;
+    at += 12 + (size_t)n;
+  }
+  return 0;
+}
+
+// A GIF is animated when it holds a second image. Walked block by block,
+// skipping colour tables and data sub-blocks, without decoding anything.
+static int gif_animated(const uint8_t *b, size_t len) {
+  if (len < 13 || (memcmp(b, "GIF87a", 6) != 0 && memcmp(b, "GIF89a", 6) != 0)) return 0;
+  size_t at = 13;
+  if (b[10] & 0x80) at += 3u * (1u << ((b[10] & 7) + 1));
+  int images = 0;
+  while (at < len) {
+    uint8_t c = b[at++];
+    if (c == 0x21) {                 // extension: a label, then sub-blocks
+      at++;
+    } else if (c == 0x2C) {          // image: descriptor, colour table, code size, sub-blocks
+      if (++images > 1) return 1;
+      if (at + 9 > len) return 0;
+      uint8_t flags = b[at + 8];
+      at += 9;
+      if (flags & 0x80) at += 3u * (1u << ((flags & 7) + 1));
+      at++;
+    } else {
+      return 0;                      // the trailer, or something that is not GIF
+    }
+    while (at < len) {
+      uint8_t n = b[at++];
+      if (n == 0) break;
+      at += n;
+    }
+  }
+  return 0;
+}
+
+static int webp_animated(const uint8_t *b, size_t len) {
+  if (len < 12 || memcmp(b, "RIFF", 4) != 0 || memcmp(b + 8, "WEBP", 4) != 0) return 0;
+  WebPBitstreamFeatures f;
+  return WebPGetFeatures(b, len, &f) == VP8_STATUS_OK && f.has_animation;
+}
+
+static int image_animated(const uint8_t *b, size_t len) {
+  return png_animated(b, len) || gif_animated(b, len) || webp_animated(b, len);
+}
+
+// Every frame of an animated picture, through FFmpeg, which puts each one
+// together the way browsers do (GIF disposal, APNG blending, the WebP
+// canvas). The file is local and only ever opened as itself. Frames come out
+// RGBA with their alpha, scaled once to the size kept.
+static int anim_decode(const char *path, int cover_w, int cover_h, MuAnim **out,
+                       int *ow, int *oh, int *sw, int *sh) {
+  AVFormatContext *format = NULL;
+  AVCodecContext *decoder = NULL;
+  AVPacket *packet = NULL;
+  AVFrame *frame = NULL;
+  struct SwsContext *scale = NULL;
+  MuAnim *a = NULL;
+  int rc = MU_ERR_DECODE;
+  int cap = 0, room = 0, tw = 0, th = 0, stream = -1;
+  size_t frame_bytes = 0;
+  AVStream *st = NULL;
+  AVDictionary *opts = NULL;
+  av_dict_set(&opts, "protocol_whitelist", "file", 0);
+  int err = avformat_open_input(&format, path, NULL, &opts);
+  av_dict_free(&opts);
+  if (err < 0) return MU_ERR_DECODE;
+  if (avformat_find_stream_info(format, NULL) < 0) goto done;
+  stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+  if (stream < 0) goto done;
+  st = format->streams[stream];
+  const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+  if (!codec) goto done;
+  int w = st->codecpar->width, h = st->codecpar->height;
+  if (!image_fits(w, h)) { rc = MU_ERR_LIMIT; goto done; }
+  double f = 1.0;
+  if (cover_w > 0 && cover_h > 0 && w > cover_w && h > cover_h) {
+    double fx = (double)cover_w / (double)w, fy = (double)cover_h / (double)h;
+    f = fx > fy ? fx : fy;
+  }
+  int longest = w > h ? w : h;
+  if ((double)longest * f > MU_ANIM_MAX_SIDE) f = (double)MU_ANIM_MAX_SIDE / (double)longest;
+  tw = (int)SDL_ceil((double)w * f);
+  th = (int)SDL_ceil((double)h * f);
+  if (tw < 1) tw = 1;
+  if (th < 1) th = 1;
+  if (tw > w) tw = w;
+  if (th > h) th = h;
+  frame_bytes = (size_t)tw * (size_t)th * 4u;
+  cap = (int)(MU_ANIM_BUDGET / frame_bytes);
+  if (cap < 1) cap = 1;
+  if (cap > MU_ANIM_MAX_FRAMES) cap = MU_ANIM_MAX_FRAMES;
+
+  decoder = avcodec_alloc_context3(codec);
+  if (!decoder || avcodec_parameters_to_context(decoder, st->codecpar) < 0) goto done;
+  decoder->thread_count = 1;
+  if (avcodec_open2(decoder, codec, NULL) < 0) goto done;
+  packet = av_packet_alloc();
+  frame = av_frame_alloc();
+  a = (MuAnim *)calloc(1, sizeof(MuAnim));
+  if (!packet || !frame || !a) { rc = MU_ERR_PLATFORM; goto done; }
+
+  // A frame's own duration, else the stream's rate, else a tenth of a
+  // second. Browsers stretch delays of 10 ms or less to 100 ms, because so
+  // many GIFs say 0 and mean "the default"; this does the same.
+  double fps = av_q2d(st->avg_frame_rate);
+  int fallback_ms = fps > 0.5 ? (int)(1000.0 / fps + 0.5) : 100;
+  int draining = 0;
+  while (a->frames < cap) {
+    int got = avcodec_receive_frame(decoder, frame);
+    if (got == AVERROR(EAGAIN)) {
+      if (draining) break;
+      int read = av_read_frame(format, packet);
+      if (read < 0) { avcodec_send_packet(decoder, NULL); draining = 1; continue; }
+      if (packet->stream_index == stream) avcodec_send_packet(decoder, packet);
+      av_packet_unref(packet);
+      continue;
+    }
+    if (got < 0) break;                      // the end, or a frame past repair
+    if (a->frames == room) {
+      int grow = room == 0 ? 16 : room * 2;
+      if (grow > cap) grow = cap;
+      unsigned char *px = (unsigned char *)realloc(a->px, frame_bytes * (size_t)grow);
+      if (!px) { av_frame_unref(frame); break; }
+      a->px = px;
+      int *ends = (int *)realloc(a->end_ms, sizeof(int) * (size_t)grow);
+      if (!ends) { av_frame_unref(frame); break; }
+      a->end_ms = ends;
+      room = grow;
+    }
+    scale = sws_getCachedContext(scale, frame->width, frame->height, (enum AVPixelFormat)frame->format,
+                                 tw, th, AV_PIX_FMT_RGBA, SWS_AREA, NULL, NULL, NULL);
+    if (!scale) { av_frame_unref(frame); break; }
+    uint8_t *dst[4] = { a->px + frame_bytes * (size_t)a->frames, NULL, NULL, NULL };
+    int dst_line[4] = { tw * 4, 0, 0, 0 };
+    sws_scale(scale, (const uint8_t * const *)frame->data, frame->linesize, 0, frame->height, dst, dst_line);
+    int ms = frame->duration > 0
+      ? (int)av_rescale_q(frame->duration, st->time_base, (AVRational){ 1, 1000 }) : fallback_ms;
+    if (ms <= 10) ms = 100;
+    a->total_ms += ms;
+    a->end_ms[a->frames] = a->total_ms;
+    a->frames++;
+    av_frame_unref(frame);
+  }
+  if (a->frames == 0) goto done;
+  *out = a; a = NULL;
+  *ow = tw; *oh = th; *sw = w; *sh = h;
+  rc = MU_OK;
+done:
+  if (a) anim_free(a);
+  if (scale) sws_freeContext(scale);
+  if (frame) av_frame_free(&frame);
+  if (packet) av_packet_free(&packet);
+  if (decoder) avcodec_free_context(&decoder);
+  if (format) avformat_close_input(&format);
+  return rc;
+}
+
+// The texture starts on the first frame; anim_step moves it on.
+static int anim_adopt(MuWin *ws, int win, MuAnim *a, int w, int h, int src_w, int src_h) {
+  SDL_Texture *tex = SDL_CreateTexture(ws->r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, h);
+  if (!tex) { anim_free(a); return MU_ERR_PLATFORM; }
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+  SDL_UpdateTexture(tex, NULL, a->px, w * 4);
+  for (int i = 0; i < MU_MAX_IMAGE; i++) {
+    if (g_image[i].used) continue;
+    g_image[i].tex = tex; g_image[i].win = win;
+    g_image[i].w = w; g_image[i].h = h;
+    g_image[i].src_w = src_w; g_image[i].src_h = src_h;
+    g_image[i].bytes = (size_t)w * (size_t)h * 4u * (size_t)(a->frames + 1);
+    g_image[i].anim = a;
+    g_image[i].gen = (g_image[i].gen + 1) & 0x7ffff;
+    g_image[i].used = 1;
+    return mu_pack(i, g_image[i].gen);
+  }
+  SDL_DestroyTexture(tex);
+  anim_free(a);
+  return MU_ERR_FULL;
+}
+
+// Put the frame the clock is on into the texture, and note when the next one
+// is due. Every picture starts its first loop when it is first drawn.
+static void anim_step(MuWin *ws, MuImage *s) {
+  MuAnim *a = s->anim;
+  if (!a || a->frames < 2 || a->total_ms <= 0) return;
+  Uint64 now = SDL_GetTicks();
+  if (a->t0 == 0) a->t0 = now;
+  int t = (int)((now - a->t0) % (Uint64)a->total_ms);
+  int f = 0;
+  while (f < a->frames - 1 && t >= a->end_ms[f]) f++;
+  if (f != a->shown) {
+    SDL_UpdateTexture(s->tex, NULL, a->px + (size_t)f * (size_t)s->w * (size_t)s->h * 4u, s->w * 4);
+    a->shown = f;
+  }
+  Uint64 due = now + (Uint64)(a->end_ms[f] - t);
+  if (ws->anim_at == 0 || due < ws->anim_at) ws->anim_at = due;
+}
+
+// How many milliseconds until an animation drawn into `win` since the last
+// ask shows its next frame: 0 when it is already due, -1 when none was drawn.
+// Asking forgets: the next frame's drawing notes the next due time.
+int mu_image_anim_due(int win) {
+  MuWin *ws = win_of(win);
+  if (!ws) return MU_ERR_HANDLE;
+  if (ws->anim_at == 0) return -1;
+  Uint64 at = ws->anim_at, now = SDL_GetTicks();
+  ws->anim_at = 0;
+  return at <= now ? 0 : (int)(at - now);
+}
+
+// Frames an image holds: 1 for a still picture.
+int mu_image_frames(int img) {
+  MuImage *s = image_of(img);
+  if (!s) return MU_ERR_HANDLE;
+  return s->anim ? s->anim->frames : 1;
+}
+
 // mu_image_load for a picture shown in a box of cover_w x cover_h pixels: one
 // larger than that in both directions is kept only as large as it takes to
 // cover the box. 0 for either side keeps every pixel.
@@ -988,6 +1259,15 @@ int mu_image_load_within(int win, const uint8_t *path, size_t len, int cover_w, 
   size_t size = 0;
   void *data = SDL_LoadFile(buf, &size);
   if (!data) return MU_ERR_IO;
+  // An animation keeps all its frames; one FFmpeg cannot read is shown still,
+  // its first frame, as before.
+  if (image_animated((const uint8_t *)data, size)) {
+    MuAnim *a = NULL;
+    int aw = 0, ah = 0, sw = 0, sh = 0;
+    int arc = anim_decode(buf, cover_w, cover_h, &a, &aw, &ah, &sw, &sh);
+    if (arc == MU_OK) { SDL_free(data); return anim_adopt(ws, win, a, aw, ah, sw, sh); }
+    if (arc == MU_ERR_LIMIT) { SDL_free(data); return arc; }
+  }
   int w = 0, h = 0;
   unsigned char *px = NULL;
   int rc = image_decode(data, size, &px, &w, &h);
@@ -1094,6 +1374,7 @@ int mu_image_draw(int win, int img, int x, int y, int w, int h,
   MuImage *is = image_of(img);
   if (!ws || !is) return MU_ERR_HANDLE;
   if (is->win != win) return MU_ERR_ARG;      // textures do not cross renderers
+  anim_step(ws, is);
   SDL_FRect dst = { (float)x, (float)y, (float)w, (float)h };
   SDL_SetTextureAlphaMod(is->tex, alpha);
   if (sw > 0 && sh > 0) {
@@ -1112,6 +1393,7 @@ int mu_image_draw_round(int win, int img, int x, int y, int w, int h,
   if (!ws || !is) return MU_ERR_HANDLE;
   if (is->win != win) return MU_ERR_ARG;
   if (w <= 0 || h <= 0) return MU_OK;
+  anim_step(ws, is);
   SDL_FRect dst = { (float)x, (float)y, (float)w, (float)h };
   SDL_FRect src = { (float)sx, (float)sy, (float)sw, (float)sh };
   return draw_texture_round(ws->r, is->tex, sw > 0 && sh > 0 ? &src : NULL, &dst, radius, alpha);
@@ -1121,7 +1403,8 @@ int mu_image_close(int img) {
   MuImage *s = image_of(img);
   if (!s) return MU_ERR_HANDLE;
   SDL_DestroyTexture(s->tex);
-  s->used = 0; s->tex = NULL; s->bytes = 0;
+  anim_free(s->anim);
+  s->used = 0; s->tex = NULL; s->bytes = 0; s->anim = NULL;
   return MU_OK;
 }
 

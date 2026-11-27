@@ -79,6 +79,7 @@ import {
   textInput,
   ticks,
   nowMs,
+  imageAnimDue,
   waitEvents,
   windowCreate,
   windowDestroy,
@@ -145,6 +146,9 @@ export class Win {
   needsRedraw: boolean = true;
   open: boolean = true;
   visible: boolean = true;
+  /** When an animated picture this window drew shows its next frame (nowMs
+   *  clock); 0 when none is waiting. */
+  animAt: number = 0;
   /** OS-window focus, distinct from the focused control in `input.focusKey`. */
   focused: boolean = false;
   /** Return true to close, or false after handling the request (for example by
@@ -537,6 +541,9 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
   if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
   w.needsRedraw = false;
+  // An animated picture drawn this frame says when its next frame is due.
+  const due = imageAnimDue(w.handle);
+  w.animAt = due >= 0 ? nowMs() + due : 0;
   // An image that failed to load this frame tells its handler now, and the
   // fallback that handler chooses is painted next frame.
   if (flushImageErrors()) w.needsRedraw = true;
@@ -849,12 +856,24 @@ export function runLoop(): void {
     if (recordingBusy() && timeout > 50) timeout = 50;
     // A frame that asked for another (a picture that failed, a list that
     // moved after it was built) gets it now, not at the next wake.
+    // An animated picture on screen wakes the loop for its next frame.
     for (let i = 0; i < wins.length; i++) {
       const other = wins[i]!;
       if (other.open && other.visible && other.needsRedraw) timeout = 0;
+      if (other.open && other.visible && other.animAt > 0) {
+        const left = other.animAt - nowMs();
+        if (left < timeout) timeout = left > 0 ? left : 0;
+      }
     }
 
     waitEvents(timeout, handle);
+    for (let i = 0; i < wins.length; i++) {
+      const other = wins[i]!;
+      if (other.open && other.visible && other.animAt > 0 && nowMs() >= other.animAt) {
+        other.animAt = 0;
+        other.needsRedraw = true;
+      }
+    }
 
     // Timers fire on the render thread, between event dispatch and paint, so a
     // callback that mutates state is guaranteed to be reflected in the next

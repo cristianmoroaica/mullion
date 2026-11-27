@@ -14,6 +14,11 @@ magick -size 40x30 xc:'#20c040' "$dir/good.gif"
 magick -size 32x24 xc:'#c0c020' "$dir/good.webp"
 magick -size 20x10 xc:red xc:blue -loop 0 "$dir/anim.gif"
 magick -size 20x10 xc:red xc:blue -loop 0 "$dir/anim.webp"
+# An APNG, red then blue, a tenth of a second each, and an animated WebP whose
+# first frame is clear: a sticker's background has to stay see-through.
+ffmpeg -v error -y -f lavfi -i "color=red:s=20x10:r=10:d=0.1" -f lavfi -i "color=blue:s=20x10:r=10:d=0.1" \
+  -filter_complex "[0][1]concat=n=2:v=1[v]" -map "[v]" -plays 0 -f apng "$dir/anim.png"
+magick -size 20x10 -delay 20 xc:none xc:lime -loop 0 "$dir/clear.webp"
 magick -size 1000x800 xc:'#2040c0' "$dir/big.png"
 cp "$dir/good.png" "$dir/mislabeled.gif"
 printf 'this is not an image\n' > "$dir/notimage.txt"

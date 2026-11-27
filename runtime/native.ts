@@ -80,6 +80,8 @@ declare function muImageLoadWithin(win: number, path: string, coverW: number, co
 declare function muImageSourceWidth(img: number): number;
 declare function muImageSourceHeight(img: number): number;
 declare function muImageBytes(img: number): number;
+declare function muImageFrames(img: number): number;
+declare function muImageAnimDue(win: number): number;
 declare function muImageDraw(win: number, img: number, x: number, y: number, w: number, h: number,
                              sx: number, sy: number, sw: number, sh: number, alpha: number): number;
 declare function muImageClose(img: number): number;
@@ -366,8 +368,14 @@ export function imageTryWithin(win: number, path: string, coverW: number, coverH
 /** The picture's own size, which a shrunk image no longer has. */
 export function imageSourceWidth(img: number): number { return check(muImageSourceWidth(img), "image source width"); }
 export function imageSourceHeight(img: number): number { return check(muImageSourceHeight(img), "image source height"); }
-/** Bytes of texture the image holds. */
+/** Bytes the image holds: its texture, and an animation's frames. */
 export function imageBytes(img: number): number { return check(muImageBytes(img), "image bytes"); }
+/** Frames the image has: 1 for a still picture, more for a GIF, APNG or
+ *  WebP that moves. An animation plays by itself wherever it is drawn. */
+export function imageFrames(img: number): number { return check(muImageFrames(img), "image frames"); }
+/** Milliseconds until an animation drawn into `win` since the last ask shows
+ *  its next frame; 0 when due now, negative when none was drawn. */
+export function imageAnimDue(win: number): number { return muImageAnimDue(win); }
 export function imageDecode(win: number, bytes: Uint8Array): number {
   return check(muImageDecode(win, bytes), "image decode");
 }
