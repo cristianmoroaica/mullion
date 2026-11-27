@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { nowMs, wsClose, wsDropped, wsOpen, wsPending, wsSend, wsState, wsTake } from "./native.js";
+import { quietMark, spokeSince } from "./quiet.js";
 
 export const WS_CONNECTING = 0;
 export const WS_OPEN = 1;
@@ -99,7 +100,7 @@ export function dropped(handle: number): number { return wsDropped(handle); }
 export function busy(): boolean { return socks.length > 0; }
 
 /** Drain every socket. Returns true if anything happened, which the loop treats
- *  as a reason to redraw. */
+ *  as a reason to redraw, unless each callback that ran called `unchanged()`. */
 export function tick(): boolean {
   if (socks.length === 0) return false;
   let did = false;
@@ -107,7 +108,12 @@ export function tick(): boolean {
     const s = socks[i]!;
 
     const st = wsState(s.handle);
-    if (st !== s.lastState) { s.lastState = st; s.onState(st); did = true; }
+    if (st !== s.lastState) {
+      s.lastState = st;
+      const mark = quietMark();
+      s.onState(st);
+      if (spokeSince(mark)) did = true;
+    }
 
     // Bounded per tick: a burst of messages must not starve the frame. What is
     // left stays queued in the worker and arrives next tick.
@@ -122,7 +128,11 @@ export function tick(): boolean {
       } catch (e) {
         text = "";
       }
-      if (text.length > 0) { s.onMessage(text); did = true; }
+      if (text.length > 0) {
+        const mark = quietMark();
+        s.onMessage(text);
+        if (spokeSince(mark)) did = true;
+      }
     }
   }
   return did;

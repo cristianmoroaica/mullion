@@ -280,6 +280,7 @@ export function invalidateAll(): void {
  *  and focused controls — the equivalent of :hover and :focus, resolved in the
  *  app rather than in a stylesheet. */
 export { input, hovering, onPaste };
+export { unchanged } from "./quiet.js";
 
 /** Give keyboard focus to the control with this key, as a click on it would,
  *  with the caret after the last character of its value. For an action that

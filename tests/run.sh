@@ -67,6 +67,8 @@ echo "richtext"
 bash tests/richtext.sh || status=1
 echo "paste"
 bash tests/paste.sh || status=1
+echo "quiet"
+bash tests/quiet.sh || status=1
 
 echo
 echo "reclip"

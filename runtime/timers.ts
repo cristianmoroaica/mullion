@@ -9,6 +9,7 @@
 // dependent on how often events happen to arrive.
 
 import { nowMs } from "./native.js";
+import { quietMark, spokeSince } from "./quiet.js";
 
 const KIND_TIMEOUT = 0;
 const KIND_INTERVAL = 1;
@@ -84,11 +85,13 @@ export function nextDelay(): number {
   return soonest < 0 ? -1 : Math.floor(soonest);
 }
 
-/** Fire everything due. Returns true if anything ran, which the loop reads as
- *  "something may have changed, repaint". */
+/** Fire everything due. Returns true if anything ran that did not call
+ *  `unchanged()`, which the loop reads as "something may have changed,
+ *  repaint". */
 export function tick(): boolean {
   const now = nowMs();
   let ran = false;
+  let spoke = false;
 
   // Snapshot first: a callback may arm or cancel timers, and mutating the array
   // mid-walk would either skip an entry or run a brand-new one in the same tick.
@@ -102,8 +105,10 @@ export function tick(): boolean {
     if (!e.live) continue;                 // cancelled by an earlier callback
     if (e.kind === KIND_INTERVAL) e.due = e.due + e.every;
     else e.live = false;
+    const mark = quietMark();
     e.fn(now);
     ran = true;
+    if (spokeSince(mark)) spoke = true;
   }
 
   if (ran) {
@@ -111,7 +116,7 @@ export function tick(): boolean {
       if (!entries[i]!.live) entries.splice(i, 1);
     }
   }
-  return ran;
+  return spoke;
 }
 
 /** Drop everything. Used when the app tears down so a pending interval cannot

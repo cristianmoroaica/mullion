@@ -13,6 +13,7 @@
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { httpBegin, httpPoll, httpClose, nowMs } from "./native.js";
+import { quietMark, spokeSince } from "./quiet.js";
 
 export const HTTP_PENDING = 0;
 
@@ -173,7 +174,8 @@ export function busy(): boolean { return inflight.length > 0 || abandoned.length
 /** Called once per loop iteration. Completed requests fire their callbacks
  *  here, on the render thread. Returns true if any completed, which the loop
  *  treats as a reason to redraw -- a callback should not have to remember to
- *  ask for one after changing what the UI shows. */
+ *  ask for one after changing what the UI shows. A callback that calls
+ *  `unchanged()` is left out of that. */
 export function tick(): boolean {
   reap();
   if (inflight.length === 0) return false;
@@ -209,8 +211,13 @@ export function tick(): boolean {
     ripe.push(r);
   }
 
-  for (let k = 0; k < ready.length; k++) ready[k]!.done(ripe[k]!);
-  return ready.length > 0;
+  let spoke = false;
+  for (let k = 0; k < ready.length; k++) {
+    const mark = quietMark();
+    ready[k]!.done(ripe[k]!);
+    if (spokeSince(mark)) spoke = true;
+  }
+  return spoke;
 }
 
 /** Release handles whose workers have finally finished after a timeout. The
