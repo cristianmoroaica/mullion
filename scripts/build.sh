@@ -38,6 +38,7 @@ node compiler/dist/cli.js build tests/popover/main.tsx -o out/popover
 node compiler/dist/cli.js build tests/richtext/main.tsx -o out/richtext
 node compiler/dist/cli.js build tests/paste/main.tsx -o out/paste
 node compiler/dist/cli.js build tests/quiet/main.tsx -o out/quiet
+node compiler/dist/cli.js build tests/anchor/main.tsx -o out/anchor
 node compiler/dist/cli.js build tests/reclip/main.tsx -o out/reclip
 node compiler/dist/cli.js build tests/rounded/main.tsx -o out/rounded
 node compiler/dist/cli.js build apps/messages/main.tsx -o out/messages
@@ -52,4 +53,4 @@ node compiler/dist/cli.js build apps/player/main.tsx -o out/player
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 
-ls -la out/tasks out/showcase out/demo out/unit out/caps out/net out/ws out/files out/images out/attach out/emoji out/focus out/placeholder out/submit out/textarea out/follow out/heap out/popover out/richtext out/paste out/quiet out/reclip out/rounded out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player
+ls -la out/tasks out/showcase out/demo out/unit out/caps out/net out/ws out/files out/images out/attach out/emoji out/focus out/placeholder out/submit out/textarea out/follow out/heap out/popover out/richtext out/paste out/quiet out/anchor out/reclip out/rounded out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player

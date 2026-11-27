@@ -69,6 +69,8 @@ echo "paste"
 bash tests/paste.sh || status=1
 echo "quiet"
 bash tests/quiet.sh || status=1
+echo "anchor"
+bash tests/anchor.sh || status=1
 
 echo
 echo "reclip"

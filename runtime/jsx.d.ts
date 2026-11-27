@@ -53,6 +53,11 @@ interface StyleProps {
    *  added or the view changes size, until the user scrolls away from it;
    *  scrolling back to the end resumes. For a log or a chat's messages. */
   followEnd?: boolean;
+  /** On a <scroll>: when content above what the view shows changes height (a
+   *  row measured for the first time, a picture that loads), move the offset
+   *  with it, so the first keyed child on screen stays where it was. A view
+   *  following its end stays at its end instead. */
+  keepAnchor?: boolean;
 
   /** Take the element out of its parent's row or column and position it against
    *  the parent's padding box instead. */

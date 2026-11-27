@@ -5,13 +5,14 @@
 // 60 Hz render loop over a static screen would give up most of the efficiency
 // this project exists to demonstrate.
 
-import { Color, TAG_SCROLL, Tree, rgb } from "./dom.js";
+import { Color, Node, TAG_SCROLL, Tree, rgb } from "./dom.js";
 import {
   CARET_END,
   Dispatch,
   input,
   carryScroll,
   scrollKeyToEnd,
+  SCROLL_END,
   findByKey,
   hitTop,
   keyDown,
@@ -320,6 +321,120 @@ export function scrollToKey(scrollKey: string, childKey: string): void {
   invalidateAll();
 }
 
+// ------------------------------------------------- what the last layout measured
+
+/** The tree last laid out: during a render, the frame before it. */
+let laidOut: Tree | null = null;
+let indexedTree: Tree | null = null;
+const keyIndex = new Map<string, number>();
+
+function laidOutNode(key: string): Node | null {
+  const t = laidOut;
+  if (t === null || key.length === 0) return null;
+  if (indexedTree !== t) {
+    keyIndex.clear();
+    for (let i = 0; i < t.nodes.length; i++) {
+      const k = t.nodes[i]!.key;
+      if (k.length > 0 && !keyIndex.has(k)) keyIndex.set(k, i);
+    }
+    indexedTree = t;
+  }
+  const id = keyIndex.get(key);
+  return id === undefined ? null : t.nodes[id]!;
+}
+
+/** Where a <scroll> stood when it was last laid out. */
+export class ScrollInfo {
+  /** False until a view with this key has been laid out. */
+  known: boolean = false;
+  /** How far the content is scrolled, from its top. */
+  offset: number = 0;
+  /** The height the view shows, inside its padding. */
+  viewport: number = 0;
+  /** The height of everything in it. */
+  content: number = 0;
+  /** Whether it shows the end of its content. */
+  atEnd: boolean = false;
+}
+
+/** The keyed <scroll> as the last layout left it. During a render that is the
+ *  frame before, which is what an app needs to decide which rows of a long
+ *  list are near enough to the view to build. */
+export function scrollInfo(key: string): ScrollInfo {
+  const info = new ScrollInfo();
+  const v = laidOutNode(key);
+  if (v === null || v.tag !== TAG_SCROLL) return info;
+  info.known = true;
+  info.offset = v.scrollY;
+  info.viewport = v.h - v.style.padTop - v.style.padBottom;
+  info.content = v.contentH;
+  info.atEnd = v.scrollY >= v.contentH - info.viewport - 1;
+  return info;
+}
+
+/** The height the keyed node had in the last layout, or -1 when it had none. */
+export function keyedHeight(key: string): number {
+  const n = laidOutNode(key);
+  return n === null ? -1 : n.h;
+}
+
+/** Scroll anchoring: in each <scroll> with keepAnchor, the first keyed child
+ *  on screen last frame is found again and the offset moves by however far
+ *  layout moved it, so a change above the view does not shift what is read.
+ *  Views pinned to their end this frame are left there. */
+function anchorScrolls(from: Tree, to: Tree, pinned: string[]): void {
+  for (let i = 0; i < to.nodes.length; i++) {
+    const v = to.nodes[i]!;
+    if (v.tag !== TAG_SCROLL || !v.style.keepAnchor || v.key.length === 0) continue;
+    if (pinned.indexOf(v.key) >= 0) continue;
+    const was = findByKey(from, v.key);
+    if (was < 0) continue;
+    const pv = from.nodes[was]!;
+    const top = pv.y + pv.style.padTop + pv.scrollY;
+    let anchor = "";
+    let before = 0;
+    for (let c = 0; c < pv.children.length; c++) {
+      const child = from.nodes[pv.children[c]!]!;
+      if (child.key.length === 0 || child.y + child.h <= top) continue;
+      anchor = child.key;
+      before = child.y - pv.y;
+      break;
+    }
+    if (anchor.length === 0) continue;
+    for (let c = 0; c < v.children.length; c++) {
+      const child = to.nodes[v.children[c]!]!;
+      if (child.key !== anchor) continue;
+      const moved = (child.y - v.y) - before;
+      if (moved !== 0) {
+        const inner = v.h - v.style.padTop - v.style.padBottom;
+        const most = v.contentH - inner > 0 ? v.contentH - inner : 0;
+        const y = Math.floor(pv.scrollY + moved);
+        v.scrollY = y < 0 ? 0 : (y > most ? most : y);
+      }
+      break;
+    }
+  }
+}
+
+/** Set when layout moved a keepAnchor view after its render read the offset:
+ *  that render built what was near the old offset, so one more frame builds
+ *  what is near the new one. */
+let scrollMovedLate = false;
+// Frames in a row asked for that way; a list that never settles stops at 8.
+let lateFrames = 0;
+
+function movedAfterRender(from: Tree, to: Tree): boolean {
+  for (let i = 0; i < to.nodes.length; i++) {
+    const v = to.nodes[i]!;
+    if (v.tag !== TAG_SCROLL || !v.style.keepAnchor || v.key.length === 0) continue;
+    const was = findByKey(from, v.key);
+    if (was < 0) return true;
+    const d = v.scrollY - from.nodes[was]!.scrollY;
+    if (d >= 1 || d <= -1) return true;
+  }
+  return false;
+}
+
 /** Applies a pending reveal once layout has placed the child. */
 function revealPending(t: Tree): void {
   for (let i = pendingReveal.length - 1; i >= 0; i--) {
@@ -378,12 +493,21 @@ function buildTree(w: Win): Tree {
   for (let i = pendingScrollEnd.length - 1; i >= 0; i--) {
     if (scrollKeyToEnd(next, pendingScrollEnd[i]!)) pendingScrollEnd.splice(i, 1);
   }
+  // Views sent to their end this frame stay there whatever moves above.
+  const pinned: string[] = [];
+  for (let i = 0; i < next.nodes.length; i++) {
+    const v = next.nodes[i]!;
+    if (v.tag === TAG_SCROLL && v.style.keepAnchor && v.scrollY === SCROLL_END) pinned.push(v.key);
+  }
   const previous = w.tree;
   w.tree = next;
   const layoutStarted = ticks();
   frameRenderMs += layoutStarted - renderStarted;
   layout(w.tree, w.width, w.height, previous);
+  anchorScrolls(previous, w.tree, pinned);
   if (pendingReveal.length > 0) revealPending(w.tree);
+  laidOut = w.tree;
+  if (movedAfterRender(previous, w.tree)) scrollMovedLate = true;
   frameLayoutMs += ticks() - layoutStarted;
   return previous;
 }
@@ -416,6 +540,12 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   // An image that failed to load this frame tells its handler now, and the
   // fallback that handler chooses is painted next frame.
   if (flushImageErrors()) w.needsRedraw = true;
+  if (scrollMovedLate) {
+    scrollMovedLate = false;
+    if (lateFrames < 8) { lateFrames++; w.needsRedraw = true; }
+  } else {
+    lateFrames = 0;
+  }
   // Pictures this frame did not draw may go, if the cache is over budget.
   imageFrameDone();
   stats.frames++;
@@ -717,6 +847,12 @@ export function runLoop(): void {
     // property is untouched.
     if ((httpBusy() || wsBusy()) && timeout > 8) timeout = 8;
     if (recordingBusy() && timeout > 50) timeout = 50;
+    // A frame that asked for another (a picture that failed, a list that
+    // moved after it was built) gets it now, not at the next wake.
+    for (let i = 0; i < wins.length; i++) {
+      const other = wins[i]!;
+      if (other.open && other.visible && other.needsRedraw) timeout = 0;
+    }
 
     waitEvents(timeout, handle);
 

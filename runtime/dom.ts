@@ -111,6 +111,9 @@ export class Style {
   /** For a scroll view: start at the end and stay there as the content grows,
    *  until the user scrolls away from it. */
   followEnd: boolean = false;
+  /** For a scroll view: keep the first keyed child on screen in place when
+   *  content above it changes height. */
+  keepAnchor: boolean = false;
 
   // --- out-of-flow placement
   position: number = POS_STATIC;
