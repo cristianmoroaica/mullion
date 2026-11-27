@@ -11,6 +11,7 @@ import {
   notificationActionTake,
   notificationPoll,
   notificationPost,
+  notificationPostIcon,
   notificationRemove,
   notificationTestInvoke,
 } from "./native.js";
@@ -28,6 +29,9 @@ export class NotificationOptions {
   /** App-owned value returned when the notification is activated. Empty means
    *  the notification has no default action. */
   target: string = "";
+  /** A PNG or JPEG file shown beside the text: the sender's photo, the app's
+   *  icon. Empty, unreadable, or over 2 MiB means none. */
+  icon: string = "";
 }
 
 export class NotificationAction {
@@ -54,6 +58,10 @@ function result(code: number): string {
  *  means it was queued to the session bus. The portal intentionally cannot
  *  report whether desktop policy actually presented it. */
 export function postNotification(id: string, options: NotificationOptions): string {
+  if (options.icon.length > 0) {
+    return result(notificationPostIcon(id, options.title, options.body, options.target,
+                                       options.priority, options.icon));
+  }
   return result(notificationPost(id, options.title, options.body, options.target, options.priority));
 }
 

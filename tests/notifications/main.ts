@@ -7,6 +7,7 @@ import {
   notificationActionTake,
   notificationPoll,
   notificationPost,
+  notificationPostIcon,
   notificationRemove,
   notificationTestByte,
   notificationTestCount,
@@ -87,6 +88,16 @@ ok("stored title is exact", stored(0, 1) === "Alex", stored(0, 1));
 ok("stored UTF-8 body is exact", stored(0, 2) === "Hello from 🚀", stored(0, 2));
 ok("stored action target is exact", stored(0, 3) === "alex", stored(0, 3));
 ok("stored priority is exact", notificationTestByte(0, 4, 0) === 2);
+ok("a plain post carries no picture", stored(0, 5) === "", stored(0, 5));
+
+// NOTIFY_ICON: a small PNG made by tests/notifications.sh.
+const icon = process.env["NOTIFY_ICON"] ?? "";
+ok("a post with a picture keeps it",
+   notificationPostIcon("chat-alex", "Alex", "Photo", "alex", 2, icon) === 0 &&
+   notificationTestCount() === 1 && stored(0, 5) === icon, stored(0, 5));
+ok("a picture that cannot be read is left out, the rest still posted",
+   notificationPostIcon("chat-alex", "Alex", "Photo", "alex", 2, icon + ".missing") === 0 &&
+   stored(0, 5) === "" && stored(0, 2) === "Photo", stored(0, 5));
 
 ok("same ID replaces in place",
    notificationPost("chat-alex", "Alex Morgan", "Updated", "alex", 1) === 0 &&

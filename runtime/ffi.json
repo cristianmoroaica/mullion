@@ -713,6 +713,12 @@
       "returns": "i32"
     },
     {
+      "name": "muNotificationPostIcon",
+      "symbol": "mu_notification_post_icon",
+      "params": ["string", "string", "string", "string", "i32", "string"],
+      "returns": "i32"
+    },
+    {
       "name": "muNotificationRemove",
       "symbol": "mu_notification_remove",
       "params": ["string"],

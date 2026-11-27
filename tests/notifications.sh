@@ -6,7 +6,8 @@ dir=$(mktemp -d /tmp/mullion-notifications.XXXXXX)
 trap 'rm -rf -- "$dir"' EXIT
 status=0
 
-env SDL_VIDEODRIVER=offscreen MULLION_NOTIFICATION_TEST=1 \
+magick -size 48x48 xc:'#3c8cff' "$dir/icon.png"
+env SDL_VIDEODRIVER=offscreen MULLION_NOTIFICATION_TEST=1 NOTIFY_ICON="$dir/icon.png" \
   timeout 60 ./out/notifications || status=1
 
 out=$(env SDL_VIDEODRIVER=offscreen MULLION_NOTIFICATION_TEST=1 \

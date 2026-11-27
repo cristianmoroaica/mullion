@@ -695,6 +695,8 @@ declare function muOpenPath(win: number, reveal: number, path: string): number;
 declare function muOpenUrl(win: number, url: string): number;
 declare function muNotificationPost(id: string, title: string, body: string,
                                     target: string, priority: number): number;
+declare function muNotificationPostIcon(id: string, title: string, body: string,
+                                        target: string, priority: number, icon: string): number;
 declare function muNotificationRemove(id: string): number;
 declare function muNotificationPoll(): number;
 declare function muNotificationActionByte(which: number, pos: number): number;
@@ -746,6 +748,12 @@ export function dropPush(win: number, kind: number, path: string): void {
 export function notificationPost(id: string, title: string, body: string,
                                  target: string, priority: number): number {
   return muNotificationPost(id, title, body, target, priority);
+}
+/** As notificationPost, with a PNG or JPEG file shown beside the text. A file
+ *  that cannot be read, or over 2 MiB, is left out; the rest is still posted. */
+export function notificationPostIcon(id: string, title: string, body: string,
+                                     target: string, priority: number, icon: string): number {
+  return muNotificationPostIcon(id, title, body, target, priority, icon);
 }
 export function notificationRemove(id: string): number { return muNotificationRemove(id); }
 /** 1 has one action ready, 0 has none, negative means the bus was lost. */

@@ -3105,6 +3105,11 @@ int mu_window_close_push(int win) {
 #define MU_NOTIFICATION_TARGET_MAX 512
 #define MU_NOTIFICATION_ACTION_MAX  64
 #define MU_NOTIFICATION_TOKEN_MAX  512
+#define MU_NOTIFICATION_ICON_PATH_MAX 1024
+// A picture for the notification travels in the message itself; a contact's
+// photo or an app icon is a few dozen KiB, so anything far larger is dropped
+// rather than pushed through the session bus.
+#define MU_NOTIFICATION_ICON_BYTES (2 * 1024 * 1024)
 
 typedef struct {
   int  used;
@@ -3112,6 +3117,7 @@ typedef struct {
   char title[MU_NOTIFICATION_TITLE_MAX + 1];
   char body[MU_NOTIFICATION_BODY_MAX + 1];
   char target[MU_NOTIFICATION_TARGET_MAX + 1];
+  char icon[MU_NOTIFICATION_ICON_PATH_MAX + 1];
   int  priority;
 } MuTestNotification;
 
@@ -3170,6 +3176,50 @@ static MuTestNotification *test_notification_slot(const char *id, int create) {
   return create ? free_slot : NULL;
 }
 
+// The picture file's bytes, or NULL when there is none, it cannot be read, or
+// it is too large to send. A notification without its picture is still worth
+// posting, so none of these is an error.
+static void *notification_icon_bytes(const char *path, size_t *size) {
+  *size = 0;
+  if (!path[0]) return NULL;
+  size_t n = 0;
+  void *data = SDL_LoadFile(path, &n);
+  if (!data) return NULL;
+  if (n == 0 || n > MU_NOTIFICATION_ICON_BYTES) { SDL_free(data); return NULL; }
+  *size = n;
+  return data;
+}
+
+// "icon": a serialized GIcon, ('bytes', <ay>), the form the portal accepts
+// from an application that is not sandboxed. It hands the picture to the
+// notification daemon as image data.
+static void add_dict_icon_bytes(DBusMessageIter *dict, const void *data, size_t size) {
+  DBusMessageIter entry, variant, strct, inner, array;
+  const char *key = "icon", *kind = "bytes";
+  const unsigned char *bytes = (const unsigned char *)data;
+  int count = (int)size;
+  dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+  dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+  dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "(sv)", &variant);
+  dbus_message_iter_open_container(&variant, DBUS_TYPE_STRUCT, NULL, &strct);
+  dbus_message_iter_append_basic(&strct, DBUS_TYPE_STRING, &kind);
+  dbus_message_iter_open_container(&strct, DBUS_TYPE_VARIANT, "ay", &inner);
+  dbus_message_iter_open_container(&inner, DBUS_TYPE_ARRAY, "y", &array);
+  dbus_message_iter_append_fixed_array(&array, DBUS_TYPE_BYTE, &bytes, count);
+  dbus_message_iter_close_container(&inner, &array);
+  dbus_message_iter_close_container(&strct, &inner);
+  dbus_message_iter_close_container(&variant, &strct);
+  dbus_message_iter_close_container(&entry, &variant);
+  dbus_message_iter_close_container(dict, &entry);
+}
+
+int mu_notification_post_icon(const uint8_t *id, size_t id_len,
+                              const uint8_t *title, size_t title_len,
+                              const uint8_t *body, size_t body_len,
+                              const uint8_t *target, size_t target_len,
+                              int priority,
+                              const uint8_t *icon, size_t icon_len);
+
 // Post or replace by ID. Success means the request was accepted by the local
 // session-bus transport; the portal API deliberately cannot promise that the
 // desktop actually presented it.
@@ -3178,14 +3228,30 @@ int mu_notification_post(const uint8_t *id, size_t id_len,
                          const uint8_t *body, size_t body_len,
                          const uint8_t *target, size_t target_len,
                          int priority) {
+  return mu_notification_post_icon(id, id_len, title, title_len, body, body_len,
+                                   target, target_len, priority, NULL, 0);
+}
+
+// As mu_notification_post, with a picture shown beside the text: a PNG or
+// JPEG file, such as the sender's photo or the app's icon.
+int mu_notification_post_icon(const uint8_t *id, size_t id_len,
+                              const uint8_t *title, size_t title_len,
+                              const uint8_t *body, size_t body_len,
+                              const uint8_t *target, size_t target_len,
+                              int priority,
+                              const uint8_t *icon, size_t icon_len) {
   if (!g_ready) return MU_ERR_INIT;
   if (!id_len || !title_len || priority < 0 || priority > 3) return MU_ERR_ARG;
   char id_buf[MU_NOTIFICATION_ID_MAX + 1], title_buf[MU_NOTIFICATION_TITLE_MAX + 1];
   char body_buf[MU_NOTIFICATION_BODY_MAX + 1], target_buf[MU_NOTIFICATION_TARGET_MAX + 1];
+  char icon_buf[MU_NOTIFICATION_ICON_PATH_MAX + 1];
   if (!notification_copy(id_buf, sizeof(id_buf), id, id_len) ||
       !notification_copy(title_buf, sizeof(title_buf), title, title_len) ||
       !notification_copy(body_buf, sizeof(body_buf), body, body_len) ||
-      !notification_copy(target_buf, sizeof(target_buf), target, target_len)) return MU_ERR_ARG;
+      !notification_copy(target_buf, sizeof(target_buf), target, target_len) ||
+      !notification_copy(icon_buf, sizeof(icon_buf), icon, icon_len)) return MU_ERR_ARG;
+  size_t icon_size = 0;
+  void *icon_data = notification_icon_bytes(icon_buf, &icon_size);
 
   if (g_notification_test) {
     MuTestNotification *n = test_notification_slot(id_buf, 1);
@@ -3195,14 +3261,17 @@ int mu_notification_post(const uint8_t *id, size_t id_len,
     SDL_strlcpy(n->title, title_buf, sizeof(n->title));
     SDL_strlcpy(n->body, body_buf, sizeof(n->body));
     SDL_strlcpy(n->target, target_buf, sizeof(n->target));
+    // The path, only when its picture would have been sent.
+    SDL_strlcpy(n->icon, icon_data ? icon_buf : "", sizeof(n->icon));
     n->priority = priority;
+    SDL_free(icon_data);
     return MU_OK;
   }
 
-  if (notification_bus_open() != MU_OK) return MU_ERR_PLATFORM;
+  if (notification_bus_open() != MU_OK) { SDL_free(icon_data); return MU_ERR_PLATFORM; }
   DBusMessage *m = dbus_message_new_method_call(PORTAL_NAME, PORTAL_PATH,
     "org.freedesktop.portal.Notification", "AddNotification");
-  if (!m) return MU_ERR_PLATFORM;
+  if (!m) { SDL_free(icon_data); return MU_ERR_PLATFORM; }
   DBusMessageIter it, dict;
   const char *id_arg = id_buf;
   dbus_message_iter_init_append(m, &it);
@@ -3216,6 +3285,8 @@ int mu_notification_post(const uint8_t *id, size_t id_len,
     add_dict_string(&dict, "default-action", "default");
     add_dict_variant_string(&dict, "default-action-target", target_buf);
   }
+  if (icon_data) add_dict_icon_bytes(&dict, icon_data, icon_size);
+  SDL_free(icon_data);
   dbus_message_iter_close_container(&it, &dict);
   dbus_message_set_no_reply(m, TRUE);
   dbus_bool_t sent = dbus_connection_send(g_notification_bus, m, NULL);
@@ -3375,7 +3446,8 @@ int mu_notification_test_byte(int index, int which, int pos) {
   MuTestNotification *n = test_notification_nth(index);
   if (!n) return MU_ERR_ARG;
   const char *value = which == 0 ? n->id : which == 1 ? n->title
-                    : which == 2 ? n->body : which == 3 ? n->target : NULL;
+                    : which == 2 ? n->body : which == 3 ? n->target
+                    : which == 5 ? n->icon : NULL;
   if (which == 4) return pos == 0 ? n->priority : -1;
   if (!value) return MU_ERR_ARG;
   size_t len = strlen(value);
