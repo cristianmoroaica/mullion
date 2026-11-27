@@ -284,7 +284,7 @@ function restoreClip(win: number, clip: ClipRect): void {
  *  after a present the back buffer contents are undefined, so a capture taken
  *  afterwards reads garbage. */
 export function paint(t: Tree, win: number, w: number, h: number, bg: Color, swap: boolean): void {
-  clear(win, bg.r, bg.g, bg.b);
+  clear(win, bg.r, bg.g, bg.b, bg.a);
   if (t.root >= 0) paintNode(t, win, t.root, 0, new ClipRect(0, 0, w, h), 1);
   clipClear(win);
   for (let i = 0; i < t.nodes.length; i++) {

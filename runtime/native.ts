@@ -7,7 +7,7 @@
 declare function muInit(): number;
 declare function muQuit(): number;
 
-declare function muWindowCreate(w: number, h: number, title: string, resizable: number): number;
+declare function muWindowCreate(w: number, h: number, title: string, resizable: number, transparent: number): number;
 declare function muWindowDestroy(win: number): number;
 declare function muWindowWidth(win: number): number;
 declare function muWindowHeight(win: number): number;
@@ -47,7 +47,7 @@ declare function muFontClose(font: number): number;
 declare function muTextWidth(font: number, text: string): number;
 declare function muTextFit(font: number, text: string, maxW: number): number;
 
-declare function muClear(win: number, r: number, g: number, b: number): number;
+declare function muClear(win: number, r: number, g: number, b: number, a: number): number;
 declare function muFillRect(win: number, x: number, y: number, w: number, h: number,
                             r: number, g: number, b: number, a: number): number;
 declare function muFillRoundRect(win: number, x: number, y: number, w: number, h: number, radius: number,
@@ -212,8 +212,11 @@ export function windowClosePush(win: number): void {
 export function init(): void { check(muInit(), "init"); }
 export function quit(): void { muQuit(); }
 
-export function windowCreate(w: number, h: number, title: string, resizable: boolean): number {
-  return check(muWindowCreate(w, h, title, resizable ? 1 : 0), "window create");
+/** `transparent` opens a see-through window: wherever its paint is translucent
+ *  the desktop shows through, blurred if the compositor blurs. */
+export function windowCreate(w: number, h: number, title: string, resizable: boolean,
+                             transparent: boolean = false): number {
+  return check(muWindowCreate(w, h, title, resizable ? 1 : 0, transparent ? 1 : 0), "window create");
 }
 export function windowDestroy(win: number): void { check(muWindowDestroy(win), "window destroy"); }
 export function windowWidth(win: number): number { return check(muWindowWidth(win), "window width"); }
@@ -297,7 +300,7 @@ export function textFit(font: number, text: string, maxW: number): number {
   return check(muTextFit(font, text, maxW), "fit");
 }
 
-export function clear(win: number, r: number, g: number, b: number): void { check(muClear(win, r, g, b), "clear"); }
+export function clear(win: number, r: number, g: number, b: number, a: number = 255): void { check(muClear(win, r, g, b, a), "clear"); }
 export function fillRect(win: number, x: number, y: number, w: number, h: number,
                          r: number, g: number, b: number, a: number): void {
   check(muFillRect(win, x, y, w, h, r, g, b, a), "fill rect");

@@ -242,7 +242,7 @@ int mu_init(void) {
 
 static void text_cache_drop_win(int win);
 
-int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int resizable) {
+int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int resizable, int transparent) {
   if (!g_ready) return MU_ERR_INIT;
   if (w <= 0 || h <= 0) return MU_ERR_ARG;
   char buf[256];
@@ -255,6 +255,9 @@ int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int r
     if (s->used) continue;
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (resizable) flags |= SDL_WINDOW_RESIZABLE;
+    // A see-through window keeps the alpha it is drawn with, so the desktop
+    // (and the compositor's blur) shows wherever the app's paint is translucent.
+    if (transparent) flags |= SDL_WINDOW_TRANSPARENT;
     if (!SDL_CreateWindowAndRenderer(buf, w, h, flags, &s->w, &s->r)) return MU_ERR_PLATFORM;
     // vsync is the frame clock; the TS loop never sleeps by hand.
     SDL_SetRenderVSync(s->r, 1);
@@ -2850,11 +2853,20 @@ static Uint32 pack_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
   return ((Uint32)a << 24) | ((Uint32)r << 16) | ((Uint32)g << 8) | (Uint32)b;
 }
 
-int mu_clear(int win, uint8_t r, uint8_t g, uint8_t b) {
+// The compositor reads a window's pixels as premultiplied by their alpha, so a
+// translucent background is cleared premultiplied. Everything drawn over it
+// with ordinary blending (straight-alpha source over a premultiplied target)
+// stays premultiplied: colour = src*a + dst*(1-a), alpha = a + dst_a*(1-a).
+int mu_clear(int win, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
   MuWin *s = win_of(win);
   if (!s) return MU_ERR_HANDLE;
   SDL_SetRenderClipRect(s->r, NULL);
-  SDL_SetRenderDrawColor(s->r, r, g, b, 255);
+  if (a < 255) {
+    r = (uint8_t)(((unsigned)r * a + 127u) / 255u);
+    g = (uint8_t)(((unsigned)g * a + 127u) / 255u);
+    b = (uint8_t)(((unsigned)b * a + 127u) / 255u);
+  }
+  SDL_SetRenderDrawColor(s->r, r, g, b, a);
   SDL_RenderClear(s->r);
   return MU_OK;
 }

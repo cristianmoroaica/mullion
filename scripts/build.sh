@@ -19,6 +19,7 @@ RUN_SCRIPTC="$PWD/scripts/run-scriptc.sh"
 
 node compiler/dist/cli.js build apps/tasks/main.tsx -o out/tasks
 node compiler/dist/cli.js build apps/showcase/main.tsx -o out/showcase
+node compiler/dist/cli.js build apps/glass/main.tsx -o out/glass
 "$RUN_SCRIPTC" "$SCRIPTC" build apps/demo/main.ts --ffi runtime/ffi.json -o out/demo >/dev/null
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/unit/main.ts --ffi runtime/ffi.json -o out/unit >/dev/null
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/caps/main.ts --ffi runtime/ffi.json -o out/caps >/dev/null

@@ -114,6 +114,9 @@ export class Config {
   width: number = 900;
   height: number = 620;
   resizable: boolean = true;
+  /** The window's own colour under everything. With alpha below 255 the window
+   *  opens see-through, and the desktop shows wherever the paint is translucent
+   *  (blurred, or as glass, by a compositor that does that). */
   background: Color = rgb(246, 246, 248);
 }
 
@@ -166,7 +169,7 @@ const wins: Win[] = [];
  *  windows never share element identity or scroll state. */
 export function openWindow(cfg: Config, render: (t: Tree) => number): Win {
   const w = new Win(cfg.background, render);
-  w.handle = windowCreate(cfg.width, cfg.height, cfg.title, cfg.resizable);
+  w.handle = windowCreate(cfg.width, cfg.height, cfg.title, cfg.resizable, cfg.background.a < 255);
   w.focused = nativeWindowFocused(w.handle);
   w.visible = nativeWindowVisible(w.handle);
   w.title = cfg.title;

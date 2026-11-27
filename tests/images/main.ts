@@ -5,7 +5,7 @@ import { init, quit, windowCreate, windowDestroy } from "../../runtime/native.js
 import { imageTry, imageWidth, imageHeight, imageClose, imageCount, imageDecode } from "../../runtime/native.js";
 import { imageTryWithin, imageSourceWidth, imageSourceHeight, imageBytes } from "../../runtime/native.js";
 import { ERR_DECODE, ERR_IO, ERR_LIMIT } from "../../runtime/native.js";
-import { capture, clear, imageAnimDue, imageDraw, imageFrames, nowMs } from "../../runtime/native.js";
+import { capture, clear, fillRect, imageAnimDue, imageDraw, imageFrames, nowMs } from "../../runtime/native.js";
 import { Style, Tree } from "../../runtime/dom.js";
 import {
   begin, flushImageErrors, image, imageCacheBytes, imageFrameDone, imageOnError, imageStatus, keepImage,
@@ -244,6 +244,35 @@ ok("and holds the bytes of every frame", tileAnim > 0 && imageBytes(tileAnim) ==
 if (tileAnim > 0) imageClose(tileAnim);
 const animSt = (() => { frame((ft: Tree) => [image(s, "moving", at("anim.png"))]); return imageStatus(at("anim.png")); })();
 ok("status says a picture moves", animSt.ready && animSt.frames === 2, String(animSt.frames));
+
+// A see-through window keeps its alpha, premultiplied as the compositor reads
+// it: a half-clear orange ground, and an opaque square drawn over it.
+function bgraAt(path: string, x: number, y: number): number[] {
+  const b = readFileSync(path);
+  const offset = b.readUInt32LE(10);
+  const width = b.readInt32LE(18);
+  const height = b.readInt32LE(22);
+  const bytes = b.readUInt16LE(28) / 8;
+  const row = height > 0 ? height - 1 - y : y;
+  const p = offset + row * Math.ceil(width * bytes / 4) * 4 + x * bytes;
+  return [b[p]!, b[p + 1]!, b[p + 2]!, bytes === 4 ? b[p + 3]! : 255];
+}
+const glass = windowCreate(40, 40, "glass", false, true);
+clear(glass, 200, 100, 50, 128);
+fillRect(glass, 20, 0, 20, 40, 0, 0, 255, 255);
+fillRect(glass, 0, 20, 20, 20, 255, 255, 255, 128);
+capture(glass, at("glass.bmp"));
+const ground = bgraAt(at("glass.bmp"), 5, 5);
+ok("a see-through window keeps the alpha of its ground", ground[3] === 128, ground.join(","));
+ok("its colour premultiplied by that alpha",
+   Math.abs(ground[2]! - 100) <= 1 && Math.abs(ground[1]! - 50) <= 1 && Math.abs(ground[0]! - 25) <= 1, ground.join(","));
+const solid = bgraAt(at("glass.bmp"), 30, 5);
+ok("paint that is opaque is opaque there", solid[3] === 255 && solid[0] === 255 && solid[2] === 0, solid.join(","));
+const over = bgraAt(at("glass.bmp"), 5, 30);
+ok("translucent paint over it stays premultiplied",
+   Math.abs(over[3]! - 192) <= 2 && Math.abs(over[2]! - 178) <= 2 && Math.abs(over[1]! - 153) <= 2 && Math.abs(over[0]! - 140) <= 2,
+   over.join(","));
+windowDestroy(glass);
 
 windowDestroy(win);
 quit();
