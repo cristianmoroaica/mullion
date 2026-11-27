@@ -171,7 +171,8 @@ typedef struct {
   SDL_Texture *tex;
   int          win;
   int          gen;
-  int          w, h;
+  int          w, h;          // the texture's pixels
+  int          src_w, src_h;  // the picture's own, before any shrinking
   size_t       bytes;
   int          used;
 } MuImage;
@@ -824,9 +825,32 @@ static MuImage *image_of(int h) {
   return s;
 }
 
-static int image_adopt(MuWin *ws, int win, unsigned char *px, int w, int h) {
+static SDL_Surface *shrink_strike(SDL_Surface *src, int w, int h);
+
+// Upload decoded pixels. With a box to cover (cover_w, cover_h above 0), a
+// picture larger than it in both directions is first shrunk to the smallest
+// size that still covers the box at its own shape: a phone photo shown as a
+// 72 px tile keeps a tile's pixels, not twelve million. The handle remembers
+// the size the picture had, for an app that lays out by it.
+static int image_adopt_within(MuWin *ws, int win, unsigned char *px, int w, int h,
+                              int cover_w, int cover_h) {
   SDL_Surface *surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4);
   if (!surf) { stbi_image_free(px); return MU_ERR_PLATFORM; }
+  int tw = w, th = h;
+  if (cover_w > 0 && cover_h > 0 && w > cover_w && h > cover_h) {
+    double fx = (double)cover_w / (double)w, fy = (double)cover_h / (double)h;
+    double f = fx > fy ? fx : fy;
+    tw = (int)SDL_ceil((double)w * f);
+    th = (int)SDL_ceil((double)h * f);
+    if (tw < 1) tw = 1;
+    if (th < 1) th = 1;
+    if (tw > w) tw = w;
+    if (th > h) th = h;
+    // shrink_strike takes the surface; the pixels under it stay ours.
+    SDL_Surface *small = shrink_strike(surf, tw, th);
+    if (!small) { stbi_image_free(px); return MU_ERR_PLATFORM; }
+    surf = small;
+  }
   SDL_Texture *tex = SDL_CreateTextureFromSurface(ws->r, surf);
   SDL_DestroySurface(surf);
   stbi_image_free(px);                     // the texture owns the pixels now
@@ -835,14 +859,19 @@ static int image_adopt(MuWin *ws, int win, unsigned char *px, int w, int h) {
   for (int i = 0; i < MU_MAX_IMAGE; i++) {
     if (g_image[i].used) continue;
     g_image[i].tex = tex; g_image[i].win = win;
-    g_image[i].w = w; g_image[i].h = h;
-    g_image[i].bytes = (size_t)w * (size_t)h * 4u;
+    g_image[i].w = tw; g_image[i].h = th;
+    g_image[i].src_w = w; g_image[i].src_h = h;
+    g_image[i].bytes = (size_t)tw * (size_t)th * 4u;
     g_image[i].gen = (g_image[i].gen + 1) & 0x7ffff;
     g_image[i].used = 1;
     return mu_pack(i, g_image[i].gen);
   }
   SDL_DestroyTexture(tex);
   return MU_ERR_FULL;
+}
+
+static int image_adopt(MuWin *ws, int win, unsigned char *px, int w, int h) {
+  return image_adopt_within(ws, win, px, w, h, 0, 0);
 }
 
 static int image_fits(int w, int h) {
@@ -938,12 +967,13 @@ static int image_decode(const uint8_t *bytes, size_t len, unsigned char **out, i
   return MU_OK;
 }
 
-// Decoded on the script thread and uploaded immediately: an image handle is
-// only ever used for drawing, so there is nothing to gain from keeping the
-// pixels around after the upload.
-int mu_image_load(int win, const uint8_t *path, size_t len) {
+// mu_image_load for a picture shown in a box of cover_w x cover_h pixels: one
+// larger than that in both directions is kept only as large as it takes to
+// cover the box. 0 for either side keeps every pixel.
+int mu_image_load_within(int win, const uint8_t *path, size_t len, int cover_w, int cover_h) {
   MuWin *ws = win_of(win);
   if (!ws) return MU_ERR_HANDLE;
+  if (cover_w < 0 || cover_h < 0) return MU_ERR_ARG;
   char buf[1024];
   if (len >= sizeof(buf)) return MU_ERR_ARG;
   SDL_memcpy(buf, path, len); buf[len] = '\0';
@@ -956,7 +986,14 @@ int mu_image_load(int win, const uint8_t *path, size_t len) {
   int rc = image_decode(data, size, &px, &w, &h);
   SDL_free(data);
   if (rc != MU_OK) return rc;
-  return image_adopt(ws, win, px, w, h);
+  return image_adopt_within(ws, win, px, w, h, cover_w, cover_h);
+}
+
+// Decoded on the script thread and uploaded immediately: an image handle is
+// only ever used for drawing, so there is nothing to gain from keeping the
+// pixels around after the upload.
+int mu_image_load(int win, const uint8_t *path, size_t len) {
+  return mu_image_load_within(win, path, len, 0, 0);
 }
 
 // The same decoder over bytes already in hand -- an avatar off a socket, an
@@ -973,6 +1010,11 @@ int mu_image_decode(int win, const uint8_t *bytes, size_t len) {
 
 int mu_image_width(int img)  { MuImage *s = image_of(img); return s ? s->w : MU_ERR_HANDLE; }
 int mu_image_height(int img) { MuImage *s = image_of(img); return s ? s->h : MU_ERR_HANDLE; }
+// The picture's own size, which a shrunk image no longer has.
+int mu_image_source_width(int img)  { MuImage *s = image_of(img); return s ? s->src_w : MU_ERR_HANDLE; }
+int mu_image_source_height(int img) { MuImage *s = image_of(img); return s ? s->src_h : MU_ERR_HANDLE; }
+// Bytes of texture an image holds.
+int mu_image_bytes(int img) { MuImage *s = image_of(img); return s ? (int)s->bytes : MU_ERR_HANDLE; }
 
 // Source rect (sx,sy,sw,sh) lets one decoded sheet back many drawn regions;
 // pass sw <= 0 to mean "the whole image".

@@ -27,7 +27,7 @@ import {
   wheel
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
-import { begin, flushImageErrors, useImageWindow } from "./elements.js";
+import { begin, flushImageErrors, imageFrameDone, useImageWindow } from "./elements.js";
 import { tick as mediaTick, useMediaWindow } from "./media.js";
 import {
   invokeForTest as notificationInvokeForTest,
@@ -416,6 +416,8 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   // An image that failed to load this frame tells its handler now, and the
   // fallback that handler chooses is painted next frame.
   if (flushImageErrors()) w.needsRedraw = true;
+  // Pictures this frame did not draw may go, if the cache is over budget.
+  imageFrameDone();
   stats.frames++;
   stats.lastFrameMs = ticks() - started;
   if (frameLog) {

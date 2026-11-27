@@ -76,6 +76,10 @@ declare function muImageLoad(win: number, path: string): number;
 declare function muImageDecode(win: number, bytes: Uint8Array): number;
 declare function muImageWidth(img: number): number;
 declare function muImageHeight(img: number): number;
+declare function muImageLoadWithin(win: number, path: string, coverW: number, coverH: number): number;
+declare function muImageSourceWidth(img: number): number;
+declare function muImageSourceHeight(img: number): number;
+declare function muImageBytes(img: number): number;
 declare function muImageDraw(win: number, img: number, x: number, y: number, w: number, h: number,
                              sx: number, sy: number, sw: number, sh: number, alpha: number): number;
 declare function muImageClose(img: number): number;
@@ -353,6 +357,17 @@ export function imageLoad(win: number, path: string): number {
  *  why not (ERR_IO unreadable, ERR_DECODE undecodable, ERR_LIMIT too large).
  *  For callers that want to fall back in place rather than abort. */
 export function imageTry(win: number, path: string): number { return muImageLoad(win, path); }
+/** imageTry for a picture shown in a box of `coverW` x `coverH` physical
+ *  pixels: one larger than that both ways keeps only the pixels it takes to
+ *  cover the box. 0 for either side keeps them all. */
+export function imageTryWithin(win: number, path: string, coverW: number, coverH: number): number {
+  return muImageLoadWithin(win, path, coverW, coverH);
+}
+/** The picture's own size, which a shrunk image no longer has. */
+export function imageSourceWidth(img: number): number { return check(muImageSourceWidth(img), "image source width"); }
+export function imageSourceHeight(img: number): number { return check(muImageSourceHeight(img), "image source height"); }
+/** Bytes of texture the image holds. */
+export function imageBytes(img: number): number { return check(muImageBytes(img), "image bytes"); }
 export function imageDecode(win: number, bytes: Uint8Array): number {
   return check(muImageDecode(win, bytes), "image decode");
 }

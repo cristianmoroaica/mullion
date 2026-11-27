@@ -66,6 +66,9 @@ export function setScale(s: number): void {
   if (s > 0) scale = s;
 }
 
+/** Physical pixels per logical one, as text and pictures are rasterised. */
+export function fontScale(): number { return scale; }
+
 function open(size: number, bold: boolean): Entry {
   const px = Math.round(size * scale);
   const handle = fontOpen(bold ? boldFace : regularFace, px);

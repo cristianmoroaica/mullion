@@ -399,6 +399,10 @@
       ],
       "returns": "i32"
     },
+    { "name": "muImageLoadWithin", "symbol": "mu_image_load_within", "params": ["i32", "string", "i32", "i32"], "returns": "i32" },
+    { "name": "muImageSourceWidth", "symbol": "mu_image_source_width", "params": ["i32"], "returns": "i32" },
+    { "name": "muImageSourceHeight", "symbol": "mu_image_source_height", "params": ["i32"], "returns": "i32" },
+    { "name": "muImageBytes", "symbol": "mu_image_bytes", "params": ["i32"], "returns": "i32" },
     {
       "name": "muImageDraw",
       "symbol": "mu_image_draw",

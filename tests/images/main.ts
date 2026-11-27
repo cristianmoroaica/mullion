@@ -3,9 +3,13 @@
 // from tests/images.sh in MULLION_IMAGE_DIR.
 import { init, quit, windowCreate, windowDestroy } from "../../runtime/native.js";
 import { imageTry, imageWidth, imageHeight, imageClose, imageCount, imageDecode } from "../../runtime/native.js";
+import { imageTryWithin, imageSourceWidth, imageSourceHeight, imageBytes } from "../../runtime/native.js";
 import { ERR_DECODE, ERR_IO, ERR_LIMIT } from "../../runtime/native.js";
 import { Style, Tree } from "../../runtime/dom.js";
-import { begin, flushImageErrors, image, imageOnError, imageStatus, useImageWindow } from "../../runtime/elements.js";
+import {
+  begin, flushImageErrors, image, imageCacheBytes, imageFrameDone, imageOnError, imageStatus, keepImage,
+  useImageWindow,
+} from "../../runtime/elements.js";
 import { readFileSync } from "node:fs";
 
 let passed = 0;
@@ -93,6 +97,74 @@ ok("status of a good src has its size", okSt.ready && okSt.width === 32 && okSt.
    String(okSt.width));
 const unseen = imageStatus(at("never.png"));
 ok("an unseen src is neither", !unseen.ready && unseen.error === "", "");
+
+// Decoding for a box: a picture larger than the box both ways keeps only the
+// pixels that cover it, at its own shape, and still knows its own size.
+const within = imageTryWithin(win, at("big.png"), 64, 64);
+ok("a picture decodes for a box", within > 0, String(within));
+if (within > 0) {
+  ok("it keeps just enough to cover the box", imageWidth(within) === 80 && imageHeight(within) === 64,
+     String(imageWidth(within)) + "x" + String(imageHeight(within)));
+  ok("it knows its own size", imageSourceWidth(within) === 1000 && imageSourceHeight(within) === 800,
+     String(imageSourceWidth(within)) + "x" + String(imageSourceHeight(within)));
+  ok("it holds the bytes of what it kept", imageBytes(within) === 80 * 64 * 4, String(imageBytes(within)));
+  imageClose(within);
+}
+const small = imageTryWithin(win, at("good.png"), 64, 64);
+ok("a picture smaller than its box keeps every pixel", small > 0 && imageWidth(small) === 16, String(small));
+if (small > 0) imageClose(small);
+
+// The element: a box of fixed size decodes for that size; one without takes
+// the whole picture, as a second entry.
+function frame(build: (t: Tree) => number[]): Tree {
+  const ft = new Tree();
+  begin(ft);
+  const r = ft.create(1, new Style());
+  ft.node(r).children = build(ft);
+  ft.root = r;
+  imageFrameDone();
+  return ft;
+}
+const tile = new Style();
+tile.width = 50;
+tile.height = 40;
+const before = imageCacheBytes();
+let tileNode = -1;
+let wholeNode = -1;
+let shown = frame((ft: Tree) => {
+  tileNode = image(tile, "tile", at("big.png"));
+  wholeNode = image(s, "whole", at("big.png"));
+  return [tileNode, wholeNode];
+});
+ok("a tile holds a tile's pixels", shown.node(tileNode).imgW === 80 && shown.node(tileNode).imgH === 64,
+   String(shown.node(tileNode).imgW) + "x" + String(shown.node(tileNode).imgH));
+ok("an unsized box holds every pixel", shown.node(wholeNode).imgW === 1000 && shown.node(wholeNode).imgH === 800,
+   String(shown.node(wholeNode).imgW));
+ok("both are held while drawn, over budget or not",
+   imageCacheBytes() - before === (80 * 64 + 1000 * 800) * 4, String(imageCacheBytes() - before));
+const bigSt = imageStatus(at("big.png"));
+ok("status gives the picture's own size", bigSt.ready && bigSt.width === 1000 && bigSt.height === 800,
+   String(bigSt.width) + "x" + String(bigSt.height));
+
+// A smaller box takes the tile already held rather than the whole picture.
+const smaller = new Style();
+smaller.width = 30;
+smaller.height = 30;
+let reuseNode = -1;
+shown = frame((ft: Tree) => { reuseNode = image(smaller, "tile2", at("big.png")); tileNode = image(tile, "tile", at("big.png")); return [reuseNode, tileNode]; });
+ok("a smaller box reuses the smallest picture that covers it", shown.node(reuseNode).imgW === 80,
+   String(shown.node(reuseNode).imgW));
+ok("a frame without the whole picture lets it go when over budget",
+   imageCacheBytes() === 80 * 64 * 4, String(imageCacheBytes()));
+ok("its size is still known after its pixels went", imageStatus(at("big.png")).width === 1000, "");
+
+// A picture handed over with keepImage cannot be loaded again, so it stays.
+const still = imageTry(win, at("big.png"));
+keepImage("still-frame", still);
+frame((ft: Tree) => []);
+frame((ft: Tree) => []);
+ok("a kept picture is never let go, the rest go once nothing draws them",
+   imageCacheBytes() === 1000 * 800 * 4 && imageWidth(still) === 1000, String(imageCacheBytes()));
 
 windowDestroy(win);
 quit();

@@ -13,7 +13,11 @@ import {
   Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT,
   TextSpan, Tree, hexColor
 } from "./dom.js";
-import { errorName, imageClose, imageTry, imageHeight, imageWidth } from "./native.js";
+import {
+  errorName, imageBytes, imageClose, imageHeight, imageSourceHeight, imageSourceWidth, imageTry,
+  imageTryWithin, imageWidth,
+} from "./native.js";
+import { fontScale } from "./fonts.js";
 import { Player } from "./media.js";
 
 let current: Tree = new Tree();
@@ -155,15 +159,52 @@ export function inputSubmit(style: Style, key: string, value: string, placeholde
   return id;
 }
 
-// Decoded images are cached by path for the lifetime of the process. An app
-// that shows the same avatar in fifty rows decodes and uploads it once; without
-// this an immediate-mode painter would re-decode it every single frame.
-const imgPaths: string[] = [];
-const imgHandles: number[] = [];
-const imgW: number[] = [];
-const imgH: number[] = [];
-const imgErr: string[] = [];
+// Decoded images are cached by path. An app that shows the same avatar in
+// fifty rows decodes and uploads it once; without this an immediate-mode
+// painter would re-decode it every single frame.
+//
+// A picture shown in a box of fixed width and height is kept only as large as
+// it takes to cover that box at the window's pixel density: a photo in a small
+// tile holds a tile's pixels, and the same photo opened full size is a second
+// entry at that size. The cache holds at most a budget of texture bytes
+// (MULLION_IMAGE_BUDGET_MB, 64 by default): after each frame, pictures that
+// frame did not draw go, least recently drawn first, until it fits again. What
+// a frame draws is never dropped, so the budget is a target, not a cap. A
+// picture the app handed over with keepImage() cannot be loaded again from a
+// path and is never dropped.
+class CachedImage {
+  src: string = "";
+  coverW: number = 0;      // the box it was shrunk to cover, 0 for every pixel
+  coverH: number = 0;
+  handle: number = -1;
+  w: number = 0;           // texture pixels
+  h: number = 0;
+  bytes: number = 0;
+  err: string = "";
+  used: number = 0;        // the frame that last drew it
+  kept: boolean = false;   // from keepImage: not reloadable, never dropped
+}
+
+const cached: CachedImage[] = [];
+// The size each picture has, kept after its pixels are dropped so an app that
+// lays out by imageStatus() does not see it change while it reloads.
+const knownW = new Map<string, number>();
+const knownH = new Map<string, number>();
 let imgWindow = 0;
+let imageFrame = 1;
+let imageBytesHeld = 0;
+function readImageBudget(): number {
+  const mb = parseFloat(process.env["MULLION_IMAGE_BUDGET_MB"] ?? "64");
+  return (mb >= 0 ? mb : 64) * 1024 * 1024;
+}
+const imageBudget = readImageBudget();
+
+/** Boxes are rounded up to 32 pixels, so a box a few pixels wider than last
+ *  frame finds the picture it already has. */
+function coverSide(logical: number): number {
+  const px = Math.ceil(logical * fontScale());
+  return Math.ceil(px / 32) * 32;
+}
 
 /** What became of a `src`: decoded with a size, or failed with a reason. A
  *  path not yet seen by any <image> is neither -- `ready` false and `error`
@@ -177,14 +218,50 @@ export class ImageStatus {
 
 export function imageStatus(src: string): ImageStatus {
   const st = new ImageStatus();
-  for (let i = 0; i < imgPaths.length; i++) {
-    if (imgPaths[i] !== src) continue;
-    st.ready = imgHandles[i]! > 0;
-    st.width = imgW[i]!;
-    st.height = imgH[i]!;
-    st.error = imgErr[i]!;
+  const w = knownW.get(src);
+  const h = knownH.get(src);
+  if (w !== undefined && h !== undefined) {
+    st.ready = true;
+    st.width = w;
+    st.height = h;
+    return st;
+  }
+  for (let i = 0; i < cached.length; i++) {
+    if (cached[i]!.src === src && cached[i]!.err.length > 0) st.error = cached[i]!.err;
   }
   return st;
+}
+
+/** Texture bytes the picture cache holds now. */
+export function imageCacheBytes(): number { return imageBytesHeld; }
+
+/** Pictures the cache holds now, including failed loads. */
+export function imageCacheCount(): number { return cached.length; }
+
+function remember(e: CachedImage): void {
+  cached.push(e);
+  imageBytesHeld += e.bytes;
+}
+
+/** After a frame: count it, and drop pictures it did not draw, least recently
+ *  drawn first, until the cache is back within its budget. */
+export function imageFrameDone(): void {
+  const frame = imageFrame;
+  imageFrame++;
+  if (imageBytesHeld <= imageBudget) return;
+  while (imageBytesHeld > imageBudget) {
+    let oldest = -1;
+    for (let i = 0; i < cached.length; i++) {
+      const e = cached[i]!;
+      if (e.kept || e.handle <= 0 || e.used >= frame) continue;
+      if (oldest < 0 || e.used < cached[oldest]!.used) oldest = i;
+    }
+    if (oldest < 0) return;
+    const e = cached[oldest]!;
+    imageClose(e.handle);
+    imageBytesHeld -= e.bytes;
+    cached.splice(oldest, 1);
+  }
 }
 
 class ImageError {
@@ -211,22 +288,24 @@ export function flushImageErrors(): boolean {
  *  on; a second image under the same name replaces and closes the first. */
 export function keepImage(name: string, handle: number): void {
   if (handle <= 0 || name.length === 0) return;
-  const w = imageWidth(handle);
-  const h = imageHeight(handle);
-  for (let i = 0; i < imgPaths.length; i++) {
-    if (imgPaths[i] !== name) continue;
-    if (imgHandles[i]! > 0) imageClose(imgHandles[i]!);
-    imgHandles[i] = handle;
-    imgW[i] = w;
-    imgH[i] = h;
-    imgErr[i] = "";
-    return;
+  for (let i = cached.length - 1; i >= 0; i--) {
+    const e = cached[i]!;
+    if (e.src !== name) continue;
+    if (e.handle > 0) imageClose(e.handle);
+    imageBytesHeld -= e.bytes;
+    cached.splice(i, 1);
   }
-  imgPaths.push(name);
-  imgHandles.push(handle);
-  imgW.push(w);
-  imgH.push(h);
-  imgErr.push("");
+  const e = new CachedImage();
+  e.src = name;
+  e.handle = handle;
+  e.w = imageWidth(handle);
+  e.h = imageHeight(handle);
+  e.bytes = imageBytes(handle);
+  e.used = imageFrame;
+  e.kept = true;
+  knownW.set(name, imageSourceWidth(handle));
+  knownH.set(name, imageSourceHeight(handle));
+  remember(e);
 }
 
 /** The window images are uploaded to. Textures belong to a renderer, so a
@@ -235,11 +314,8 @@ export function keepImage(name: string, handle: number): void {
 export function useImageWindow(win: number): void {
   if (win === imgWindow) return;
   imgWindow = win;
-  imgPaths.splice(0, imgPaths.length);
-  imgHandles.splice(0, imgHandles.length);
-  imgW.splice(0, imgW.length);
-  imgH.splice(0, imgH.length);
-  imgErr.splice(0, imgErr.length);
+  cached.splice(0, cached.length);
+  imageBytesHeld = 0;
 }
 
 /** `src` is a filesystem path. A failed decode yields a box that lays out at
@@ -257,32 +333,53 @@ export function imageOnError(style: Style, key: string, src: string,
   const n = t.node(id);
   n.text = src;
 
+  // Only a box of fixed size says how many pixels are needed; any other box
+  // takes its size from the picture, which then keeps all of them.
+  const sized = style.width > 0 && style.height > 0;
+  const coverW = sized ? coverSide(style.width) : 0;
+  const coverH = sized ? coverSide(style.height) : 0;
+
+  // The smallest picture already held that covers the box: one kept whole,
+  // or one shrunk for a box at least this large. A failed load stays failed.
   let found = -1;
-  for (let i = 0; i < imgPaths.length; i++) if (imgPaths[i] === src) found = i;
+  for (let i = 0; i < cached.length; i++) {
+    const e = cached[i]!;
+    if (e.src !== src) continue;
+    if (e.handle <= 0) { found = i; break; }
+    const covers = e.coverW === 0 || (sized && e.coverW >= coverW && e.coverH >= coverH);
+    if (covers && (found < 0 || e.bytes < cached[found]!.bytes)) found = i;
+  }
   if (found < 0 && src.length > 0 && imgWindow > 0) {
-    let handle = imageTry(imgWindow, src);
-    let w = 0;
-    let h = 0;
-    let err = "";
+    const e = new CachedImage();
+    e.src = src;
+    e.coverW = coverW;
+    e.coverH = coverH;
+    const handle = sized ? imageTryWithin(imgWindow, src, coverW, coverH) : imageTry(imgWindow, src);
     if (handle > 0) {
-      w = imageWidth(handle);
-      h = imageHeight(handle);
+      e.handle = handle;
+      e.w = imageWidth(handle);
+      e.h = imageHeight(handle);
+      e.bytes = imageBytes(handle);
+      // A picture no larger than its box was kept whole and covers any box.
+      if (e.w === imageSourceWidth(handle) && e.h === imageSourceHeight(handle)) {
+        e.coverW = 0;
+        e.coverH = 0;
+      }
+      knownW.set(src, imageSourceWidth(handle));
+      knownH.set(src, imageSourceHeight(handle));
     } else {
-      err = errorName(handle);
-      handle = -1;
-      if (onError !== null) imgErrors.push(new ImageError(onError, err));
+      e.err = errorName(handle);
+      if (onError !== null) imgErrors.push(new ImageError(onError, e.err));
     }
-    imgPaths.push(src);
-    imgHandles.push(handle);
-    imgW.push(w);
-    imgH.push(h);
-    imgErr.push(err);
-    found = imgPaths.length - 1;
+    remember(e);
+    found = cached.length - 1;
   }
   if (found >= 0) {
-    n.image = imgHandles[found]!;
-    n.imgW = imgW[found]!;
-    n.imgH = imgH[found]!;
+    const e = cached[found]!;
+    e.used = imageFrame;
+    n.image = e.handle;
+    n.imgW = e.w;
+    n.imgH = e.h;
   }
   return attach(id, key, []);
 }

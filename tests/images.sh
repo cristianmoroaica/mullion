@@ -14,6 +14,7 @@ magick -size 40x30 xc:'#20c040' "$dir/good.gif"
 magick -size 32x24 xc:'#c0c020' "$dir/good.webp"
 magick -size 20x10 xc:red xc:blue -loop 0 "$dir/anim.gif"
 magick -size 20x10 xc:red xc:blue -loop 0 "$dir/anim.webp"
+magick -size 1000x800 xc:'#2040c0' "$dir/big.png"
 cp "$dir/good.png" "$dir/mislabeled.gif"
 printf 'this is not an image\n' > "$dir/notimage.txt"
 # A PNG cut after its header: the size reads fine, the pixels never arrive.
@@ -36,4 +37,5 @@ open(d + "/huge.gif", "wb").write(b"GIF89a" + (60000).to_bytes(2, "little") + (6
 open(d + "/huge.webp", "wb").write(b"RIFF" + struct.pack("<I", len(body)) + body)
 PY
 
-SDL_VIDEODRIVER=offscreen MULLION_IMAGE_DIR="$dir" ./out/images
+# A 1 MB picture cache, so the 1000x800 picture (3.2 MB whole) is over it.
+SDL_VIDEODRIVER=offscreen MULLION_IMAGE_BUDGET_MB=1 MULLION_IMAGE_DIR="$dir" ./out/images
