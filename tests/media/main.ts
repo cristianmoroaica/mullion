@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Playback at the native boundary, against files tests/media.sh generates in
 // MULLION_MEDIA_DIR: a video loads with its size and length, seeks land on the
 // frame asked for, the end is reported and sticks, a replay starts over, audio

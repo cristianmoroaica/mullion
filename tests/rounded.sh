@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Pictures with a radius keep to their rounded corners. The window is white;
 # a circle at (10,10) 80x80, a 120x80 rectangle with radius 16 at (100,10),
 # and an 80x80 square with no radius at (230,10), all solid red.

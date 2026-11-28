@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Rich text, driven: span clicks on left- and right-aligned wrapped text, the
 # hover key over a link, what the pointer is over, selection by drag, span colours and the secondary
 # button reaching the nearest handler.

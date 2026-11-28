@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // An empty field's placeholder must read as a hint, not as typed text: the
 // same dark text colour on two fields, one empty and one with a value, and
 // tests/placeholder.sh checks that the placeholder's ink is clearly lighter.

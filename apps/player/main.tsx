@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // A player for one local file: the picture, a progress bar, play/pause, a
 // second either way, the speed, and the clock. Audio files play the same way with no
 // picture; a file that cannot play says why in the status line. Prints what

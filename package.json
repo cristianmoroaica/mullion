@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Compile React-shaped TypeScript UI to a native executable",
+  "license": "MPL-2.0",
   "bin": {
     "mullion": "compiler/dist/cli.js"
   },

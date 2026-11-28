@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Colour emoji drawn from a bitmap-strike fallback face, checked in the
 # framebuffer: at 11, 14, 24 and 48 px the glyph must stay inside its own
 # line box, stand on the text baseline, keep its colour, end where layout

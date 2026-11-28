@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // A see-through window: its ground and cards are translucent, so the desktop
 // shows behind them, blurred (or as glass) by a compositor that does that.
 // On Hyprland, decoration blur covers it as it is; hyprglass needs a rule.

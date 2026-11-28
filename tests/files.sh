@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # The attachment flow end to end: a click opens a chooser, the answer comes
 # back through the drive hook, and the app prints what it attached. The chooser
 # itself is the desktop's and cannot be clicked headlessly, so MULLION_DIALOG_TEST

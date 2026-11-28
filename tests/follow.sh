@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # A scroll view that follows its end, driven: each row logs its number when
 # clicked, so a click on the view's bottom edge tells which row is showing
 # there. The view is 140 px tall (100 after the resize) over 20 px rows.

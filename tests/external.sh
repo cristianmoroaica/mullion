@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Builds an app from outside the checkout, in a directory with no node_modules.
 # The compiler must carry the type environment its own runtime needs; an app
 # elsewhere should not have to install @types/node to make `process` resolve

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Paste of what is not text: a picture on the clipboard is written whole to a
 # file the app names, files copied in a file manager come back as local paths
 # (escapes decoded, other schemes left out), and a field the app does not

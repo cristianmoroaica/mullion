@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # The HTTP and WebSocket capabilities, against real servers rather than stubs:
 # chunked framing, a body too large to move over the FFI, every failure code,
 # and the same again over TLS with a CA minted for the run.

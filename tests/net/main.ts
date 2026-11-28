@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Exercises the HTTP capability end to end against a real server: status
 // handling, chunked framing, UTF-8 bodies, a body far too large to move over
 // the FFI, request headers, every failure mode that has its own code, and the

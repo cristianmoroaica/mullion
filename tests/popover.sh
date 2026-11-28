@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Anchored popovers, driven: an overflow menu on the rows of a scrolled list
 # and from each corner of the window. Checks placement in the framebuffer,
 # routing of presses, dismissal, focus and the keyboard.

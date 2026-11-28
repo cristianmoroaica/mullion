@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // An app that lives outside the mullion checkout. The test copies this file to
 // a directory with no node_modules of its own and points @@MULLION@@ at the
 // checkout, so the only type environment on offer is the compiler's.

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Placeholder ink, checked in the framebuffer: an empty field and a filled
 # field share the same black text colour and the same string, so the darkest
 # pixel of each row band compares placeholder paint against value paint. A

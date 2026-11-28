@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Paste of what is not text, driven: a picture on the clipboard is written to
 // a file, files copied in a file manager come back as paths, and a field the
 // app declines still gets the clipboard's text. Prints what each paste did.

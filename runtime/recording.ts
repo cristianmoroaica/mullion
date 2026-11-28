@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Native microphone recording. A Recorder owns one SDL capture stream and a
 // new private WAV path. The render loop drains it frequently enough that audio
 // buffers stay bounded, and callbacks run on that same render thread.

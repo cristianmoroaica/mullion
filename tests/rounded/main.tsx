@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // A picture with a radius is drawn inside its rounded corners: the corner of
 // its box shows what is behind it, its middle shows the picture. Two of them,
 // a circle and a rounded rectangle, over a white window; tests/rounded.sh

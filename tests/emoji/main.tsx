@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Colour emoji next to text at several sizes. The emoji face carries one
 // 128-pixel bitmap strike, so this is where "scaled to the line, on the
 // baseline" is either true or visibly not. The rows above and below the

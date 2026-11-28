@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Rich text, driven: a text with a link and a mention span, selectable and
 // wrapping, left- and right-aligned, inside a row that answers the secondary
 // button. Every frame prints focus, selection and hover; span clicks and

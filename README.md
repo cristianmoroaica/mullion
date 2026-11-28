@@ -8,11 +8,13 @@ V8, no Chromium, no JavaScript engine in the binary.
              (JSX lowering)            (native codegen)
 ```
 
-A mullion is the vertical member that divides a window into panes. This is a
-toolkit whose whole job is dividing native windows, so the name is the job.
+Mullion is for writing native desktop apps in TypeScript with a React-like
+syntax, and shipping them as one small executable. The name is a nod to what it
+does on screen: a mullion is the bar that divides a window into panes, and the
+toolkit lays out native windows in rows and columns of panes.
 
 > **Status: alpha (0.1.0-alpha.1).** Linux only (Wayland and X11 through SDL3).
-> The API will change. It depends on a patched build of
+> The API will change. Licensed under [MPL-2.0](#license). It depends on a patched build of
 > [scriptc](https://github.com/vercel-labs/scriptc); see
 > [Toolchain](#toolchain).
 
@@ -820,6 +822,33 @@ packaging beyond the bare binary, macOS and Windows.
 
 ## License
 
-No license has been chosen yet. Until one is added, the code is all rights
-reserved. `native/vendor/stb_image.h` is public domain (see
+Mullion is open source under the **[Mozilla Public License 2.0](LICENSE)**
+(MPL-2.0). Copyright (c) 2026 Cristian Moroaica; the copyright stays with the
+author, and the license sets what everyone else may do with the code.
+
+In plain terms (the [LICENSE](LICENSE) text is what binds):
+
+- **Build anything with it, including closed-source and commercial apps.** Your
+  own files (your `.tsx`, your state, your assets) are yours and can be under
+  any license. Compiling the Mullion runtime into your binary does not change
+  that: the MPL applies file by file, not to the whole program.
+- **Changes to Mullion's own files stay open.** If you modify a file that came
+  from this repository and distribute the result, you must make the source of
+  those modified files available under the MPL-2.0.
+- **Tell your users where Mullion's source is.** A binary you distribute
+  contains MPL-covered code, so say so (an "About" box, a notice file or your
+  docs) and point to this repository or to your modified copy of it.
+- **Keep the notices.** Do not remove the license headers or copyright notices
+  from Mullion's files.
+- The license includes a patent grant from contributors, and comes with no
+  warranty.
+
+Every source file carries an `SPDX-License-Identifier: MPL-2.0` header.
+`native/vendor/stb_image.h` is by Sean Barrett and is public domain (see
 [native/vendor/README.md](native/vendor/README.md)).
+
+### Contributing
+
+Contributions are accepted under the same license (MPL-2.0, section 3.1).
+By opening a pull request you agree that your contribution is licensed under
+the MPL-2.0.

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+# terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+# distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # Image decoding against files made on the spot: every format the shim reads,
 # an animation of each kind, a file with the wrong extension, and the ones
 # that must be refused -- truncated, oversized, not an image, missing.

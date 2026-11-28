@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Font registry. Faces are expensive to open and there are only a handful of
 // distinct (size, weight) pairs in a real UI, so they are opened once and kept
 // for the process lifetime rather than reference counted per node.

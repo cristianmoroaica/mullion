@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (c) 2026 Cristian Moroaica. This Source Code Form is subject to the
+// terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Immediate-mode paint pass. Walks the laid-out tree once per frame and issues
 // native draw calls. There is no retained scene graph and no display list: the
 // text cache in the shim is what keeps this cheap, not a diff.
