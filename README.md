@@ -47,8 +47,48 @@ mullion build counter.tsx -o counter   # ~4 s, a 0.9 MB executable
 ./counter
 ```
 
+Mullion is written by Cristian Moroaica together with
+[Claude](https://www.anthropic.com/claude), Anthropic's AI model, working as a
+coding agent. Much of it was written in that pairing.
+
+## Built for agents
+
+Mullion is meant to be written by AI coding agents as much as by people, and
+the main design choices follow from that.
+
+- **TypeScript and a React-like syntax on purpose.** They are among the most
+  common ways UI code is written, so agents have seen a great deal of both and
+  already know how to write them. An agent writing a Mullion app starts from
+  what it knows; it does not have to learn a new language or a new UI model.
+  The [dialect](#the-dialect) changes only what a native, reference-counted
+  runtime needs to change, and it is small enough to fit in a prompt.
+- **Mistakes show up at build time, as compiler errors.** The dialect's rules
+  (keys, the single text child, the closed style vocabulary, no spreads or
+  fragments) are checked by `tsc`, so breaking one gives an ordinary type error
+  with a file, a line and a caret. An agent reads that output and fixes the
+  code, and does not have to guess why a window came out wrong.
+- **An agent can run, drive and look at the app without a screen.** With SDL's
+  offscreen driver, `MULLION_DRIVE` clicks nodes by `key` (`click:@add`), types
+  text, and saves frames with `shot:`, so an agent can use the real binary and
+  then look at the BMP it wrote. `MULLION_DUMP=1` reports boxes whose content
+  overflows, `MULLION_DRIVE_TRACE=1` says where each click landed, and
+  `MULLION_FRAME_LOG=1` says where each frame's time went. All of it is plain
+  text or a file on disk. See [Testing](#testing).
+- **Desktop services have test doubles.** File choosers, notifications, trays,
+  media and recording each have a deterministic stand-in that goes through the
+  same event path as the real service, so an agent can test them in a sandbox
+  with no portal and no sound card.
+- **One command builds a single binary.** `mullion build app.tsx -o app` takes
+  a few seconds. There is no bundler, dev server or runtime to set up, so an
+  agent can edit, rebuild, drive the app and check the frame many times in a
+  session.
+
+[AGENTS.md](AGENTS.md) is a short brief to give an agent that is writing a
+Mullion app or working on Mullion itself.
+
 ## Contents
 
+- [Built for agents](#built-for-agents)
 - [What it costs](#what-it-costs)
 - [Getting started](#getting-started): requirements, toolchain, build, first app
 - [Writing an app](#writing-an-app): state and rendering, the dialect,
@@ -824,7 +864,9 @@ packaging beyond the bare binary, macOS and Windows.
 
 Mullion is open source under the **[Mozilla Public License 2.0](LICENSE)**
 (MPL-2.0). Copyright (c) 2026 Cristian Moroaica; the copyright stays with the
-author, and the license sets what everyone else may do with the code.
+author, and the license sets what everyone else may do with the code. The code
+was co-written with Claude (see above), and new commits name Claude in a
+`Co-Authored-By` trailer.
 
 In plain terms (the [LICENSE](LICENSE) text is what binds):
 

@@ -4,6 +4,20 @@
   "private": true,
   "type": "module",
   "description": "Compile React-shaped TypeScript UI to a native executable",
+  "author": "Cristian Moroaica",
+  "contributors": [
+    "Claude (Anthropic) <noreply@anthropic.com>"
+  ],
+  "keywords": [
+    "typescript",
+    "react",
+    "tsx",
+    "native",
+    "desktop",
+    "gui",
+    "ai-agents",
+    "agent-friendly"
+  ],
   "license": "MPL-2.0",
   "bin": {
     "mullion": "compiler/dist/cli.js"
