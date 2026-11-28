@@ -473,10 +473,17 @@ export function run(cfg: Config, render: (t: Tree) => number,
 
 /** Render and lay out one window's tree, replacing the one it had. Returns the
  *  tree replaced, which layout and the popover pass compare against. */
-/** MULLION_FRAME_LOG prints where each frame's time went. */
+/** MULLION_FRAME_LOG prints where each frame's time went, and where each
+ *  busy turn of the loop went: a frame is only part of a turn, and a call that
+ *  holds the thread outside it (a player opening, a render that waits) shows
+ *  up in the turn line, not the frame line. */
 const frameLog = process.env["MULLION_FRAME_LOG"] !== undefined;
 let frameRenderMs = 0;
 let frameLayoutMs = 0;
+let framePaintMs = 0;
+// What one turn of the loop spent handling events, which run inside the wait
+// for them; the rest of that wait was sleep.
+let turnEventsMs = 0;
 
 /** The size of the window a render is building for: what a view that covers
  *  the whole window, such as a picture shown full size, makes itself. */
@@ -541,8 +548,10 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   // layout cannot keep a frame rebuilding.
   if (refreshHover(w.tree, input)) previous = buildTree(w);
   if (process.env["MULLION_DUMP"] !== undefined) dumpOverflow(w.tree, w.width);
+  const paintStarted = ticks();
   paint(w.tree, w.handle, w.width, w.height, w.background, !capturingNow);
   if (capturingNow && capturePath !== undefined) { capture(w.handle, capturePath); present(w.handle); }
+  framePaintMs = ticks() - paintStarted;
   w.needsRedraw = false;
   // An animated picture drawn this frame says when its next frame is due.
   const due = imageAnimDue(w.handle);
@@ -563,9 +572,12 @@ function drawIfNeeded(w: Win, capturePath: string | undefined, capturingNow: boo
   stats.frames++;
   stats.lastFrameMs = ticks() - started;
   if (frameLog) {
+    // "after" is what follows the paint: the picture cache, and loop players
+    // opening for clips that came on screen and closing for those that left.
     console.log("mullion frame ms=" + String(stats.lastFrameMs) + " render=" + String(frameRenderMs) +
                 " layout=" + String(frameLayoutMs) +
-                " paint=" + String(stats.lastFrameMs - frameRenderMs - frameLayoutMs) +
+                " paint=" + String(framePaintMs) +
+                " after=" + String(stats.lastFrameMs - frameRenderMs - frameLayoutMs - framePaintMs) +
                 " nodes=" + String(w.tree.nodes.length));
   }
   stats.cacheHits = cacheHits();
@@ -641,7 +653,9 @@ export function runLoop(): void {
   while (running) {
     const capturingNow = exitAfter > 0 && stats.frames + 1 >= exitAfter &&
                          capturePath !== undefined && capturePath.length > 0;
+    const turnStarted = ticks();
     for (let i = 0; i < wins.length; i++) drawIfNeeded(wins[i]!, capturePath, capturingNow);
+    const drawMs = ticks() - turnStarted;
 
     if (exitAfter > 0 && stats.frames >= exitAfter) break;
     if (windowCount() === 0 && trayCount() === 0) break;
@@ -654,7 +668,7 @@ export function runLoop(): void {
     const out = new Dispatch();
     // One handler for real events and for the ones a script queues natively,
     // so a scripted drop takes exactly the path a compositor's drop takes.
-    const handle = (type: number, a: number, b: number, c: number, dd: number, sTxt: string): void => {
+    const handleEvent = (type: number, a: number, b: number, c: number, dd: number, sTxt: string): void => {
       if (type === EV_QUIT) { out.quit = true; return; }
       // Chooser answers name a request, not a window.
       if (type === EV_PICK_FILE) { pickFile(a, b, sTxt); return; }
@@ -700,6 +714,11 @@ export function runLoop(): void {
         }
       }
       if (out.redraw) w.needsRedraw = true;
+    };
+    const handle = (type: number, a: number, b: number, c: number, dd: number, sTxt: string): void => {
+      const started = ticks();
+      handleEvent(type, a, b, c, dd, sTxt);
+      turnEventsMs += ticks() - started;
     };
 
     // Drain the script before blocking for real input.
@@ -871,7 +890,11 @@ export function runLoop(): void {
       }
     }
 
+    turnEventsMs = 0;
+    const waitStarted = ticks();
     waitEvents(timeout, handle);
+    const waitMs = ticks() - waitStarted;
+    const eventsMs = turnEventsMs;
     for (let i = 0; i < wins.length; i++) {
       const other = wins[i]!;
       if (other.open && other.visible && other.animAt > 0 && nowMs() >= other.animAt) {
@@ -883,22 +906,37 @@ export function runLoop(): void {
     // Timers fire on the render thread, between event dispatch and paint, so a
     // callback that mutates state is guaranteed to be reflected in the next
     // frame rather than racing it.
+    const timersStarted = ticks();
     if (timerTick()) invalidateAll();
     // Response callbacks run here, on the render thread, for the same reason
     // timers do: whatever state they mutate is painted in the next frame. A
     // completed request always redraws, so a callback need not ask.
+    const netStarted = ticks();
     if (httpTick()) invalidateAll();
     if (wsTick()) invalidateAll();
     if (filesTick()) invalidateAll();
     // A player wakes the sleep above when it has a frame or news; serving it
     // here keeps the picture and the app's idea of the clock in the same frame.
+    const mediaStarted = ticks();
     if (mediaTick()) invalidateAll();
     // Recording is drained on this same thread. While active it shortens the
     // sleep above; an idle app still keeps the normal 250 ms liveness floor.
+    const otherStarted = ticks();
     if (recordingTick()) invalidateAll();
     // The portal's ActionInvoked signal is pulled without blocking and
     // delivered to application listeners on this same render thread.
     if (notificationsTick()) invalidateAll();
+    if (frameLog) {
+      const ended = ticks();
+      // Everything but the sleep; a turn that only slept says nothing.
+      const busy = ended - turnStarted - (waitMs - eventsMs);
+      if (busy >= 2) {
+        console.log("mullion turn busy=" + String(busy) + " draw=" + String(drawMs) +
+                    " events=" + String(eventsMs) + " timers=" + String(netStarted - timersStarted) +
+                    " net=" + String(mediaStarted - netStarted) + " media=" + String(otherStarted - mediaStarted) +
+                    " other=" + String(ended - otherStarted) + " slept=" + String(waitMs - eventsMs));
+      }
+    }
 
     if (out.quit) running = false;
     if (out.redraw) invalidateAll();
