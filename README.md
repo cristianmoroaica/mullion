@@ -11,10 +11,59 @@ V8, no Chromium, no JavaScript engine in the binary.
 A mullion is the vertical member that divides a window into panes. This is a
 toolkit whose whole job is dividing native windows, so the name is the job.
 
+> **Status: alpha (0.1.0-alpha.1).** Linux only (Wayland and X11 through SDL3).
+> The API will change. It depends on a patched build of
+> [scriptc](https://github.com/vercel-labs/scriptc); see
+> [Toolchain](#toolchain).
+
+```tsx
+import { Config, run } from "../mullion/runtime/app.js";  // path to your checkout
+
+let count = 0;
+
+function render(): number {
+  return (
+    <box style={{ padding: 24, gap: 12 }}>
+      <text style={{ fontSize: 20, bold: true }}>{"Pressed " + String(count) + " times"}</text>
+      <button key="press" onClick={() => { count++; }}
+              style={{ paddingX: 16, paddingY: 8, radius: 8, background: "#4060dc", color: "#ffffff" }}>
+        Press
+      </button>
+    </box>
+  );
+}
+
+const cfg = new Config();
+cfg.title = "Counter";
+cfg.width = 320;
+cfg.height = 140;
+run(cfg, render);
+```
+
+```sh
+mullion build counter.tsx -o counter   # ~4 s, a 0.9 MB executable
+./counter
+```
+
+## Contents
+
+- [What it costs](#what-it-costs)
+- [Getting started](#getting-started): requirements, toolchain, build, first app
+- [Writing an app](#writing-an-app): state and rendering, the dialect,
+  elements, styles, runtime modules
+- [How it works](#how-it-works): the pipeline, why it is not React, the native
+  boundary
+- [Capabilities](#capabilities): networking, files, notifications, tray,
+  images, media, recording, popovers
+- [Testing](#testing): the suite, the scripted driver, environment variables
+- [Repository layout](#repository-layout)
+- [Example apps](#example-apps)
+- [Scope and limits](#scope-and-limits)
+
 ## What it costs
 
-The same task application — same features, same window size, same data file —
-built twice. Measured by `bench/measure.py`, median of three warm runs, with
+The same task application, with the same features, window size and data file,
+built twice. Measured by `bench/measure.py` (median of three warm runs), with
 **both apps driven through the same 600 painted frames before sampling**.
 
 | | Mullion | Electron | |
@@ -57,7 +106,204 @@ toolkit above it — blended rects, clip changes, texture blits (`bench/floor-bu
 — it costs **6.6 MiB**. The second number is the toolkit's own price; the gap
 between them is what the GPU driver charges anything that draws at all.
 
-## The pipeline
+To reproduce: `./scripts/build.sh`, then `python3 bench/measure.py`. The
+Electron side runs `bench/electron-tasks/` under `/usr/lib/electron43/electron`
+(Arch's `electron43` package); edit `bench/measure.py` to point elsewhere.
+
+## Getting started
+
+### Requirements
+
+- **Linux** with a Wayland or X11 desktop.
+- **Node.js** and npm (developed on Node 25). Node runs the compiler only;
+  built apps do not need it.
+- **clang** and `pkg-config`.
+- **Development packages** for the libraries the native shim links. These are
+  the `pkg-config` names `scripts/build-native.sh` asks for:
+
+  | pkg-config name | what uses it |
+  |---|---|
+  | `sdl3`, `sdl3-ttf` | windows, input, rendering, text |
+  | `openssl` (3 or later) | `https://` and `wss://` |
+  | `dbus-1` | portal calls: notifications, opening files and links |
+  | `libwebp`, `libwebpdemux` | WebP images |
+  | `mpv` | audio and video playback |
+  | `libavformat`, `libavcodec`, `libavutil`, `libswscale` | waveforms, video frames |
+
+  On Arch Linux:
+
+  ```sh
+  sudo pacman -S --needed clang pkgconf nodejs npm sdl3 sdl3_ttf openssl dbus libwebp mpv ffmpeg
+  ```
+
+  Other distributions carry the same libraries under their own names. SDL3 is
+  recent, so an older release may not have it packaged yet.
+
+- At runtime a built app needs the shared libraries above (no headers, no
+  Node). Optional desktop services: an XDG Desktop Portal for file choosers,
+  notifications and opening files (zenity is the chooser fallback), and a tray
+  host for system trays.
+
+The test suite also uses `ffmpeg`, the `openssl` CLI and `python3`.
+
+### Toolchain
+
+Mullion compiles through [scriptc](https://github.com/vercel-labs/scriptc), a
+TypeScript-to-native compiler, and needs a scriptc with one fix applied
+(`fix/ffi-bound-ambient-trap`, commit `dc3462b` on top of upstream
+`c9f532f`). Stock 0.0.35 classifies manifest-bound ambients as
+ambient-undefined, so a call whose result directly initialises a binding —
+`const t = muTicks();` — is dropped. The build exits 0 and the binary throws
+`ReferenceError` at runtime. Newer upstream releases have not been tried here.
+
+`tests/toolchain.sh` fails loudly if the toolchain in use has this defect, so
+you can check any scriptc build against it. There are no `| 0` workarounds
+anywhere in this repository.
+
+The build looks for the patched CLI at
+`../scriptc-fork/packages/cli/dist/bootstrap.js`, a sibling checkout of this
+repository. Point `MULLION_SCRIPTC` at it if it lives elsewhere.
+
+The compiler carries the type environment its runtime needs. `runtime/app.ts`
+uses `process` and `runtime/http.ts` imports `node:fs`, and TypeScript would
+look for those types under the *app's* directory — so an app in a sibling
+repository is type-checked against the `@types/node` next to the compiler, not
+against whatever ambient packages happen to be installed where it lives. A
+consumer installs types only for what it uses itself. `tests/external.sh`
+builds such an app from a directory with no `node_modules` at all.
+
+### Build
+
+```sh
+git clone https://github.com/cristianmoroaica/mullion.git
+cd mullion
+npm install
+./scripts/build.sh        # native shim, compiler, every app and test binary into out/
+./out/tasks               # the task app from the benchmark
+```
+
+`scripts/build.sh` runs three steps you can also run alone:
+
+```sh
+npm run build:native      # native/*.c -> native/libmullion.a
+npm run build:compiler    # compiler/src -> compiler/dist
+node compiler/dist/cli.js build apps/tasks/main.tsx -o out/tasks
+```
+
+Builds and tests take a lock under `out/`, so two of them started at once run
+one after the other rather than overwriting each other's binaries.
+
+### Your first app
+
+Put the counter from the top of this page in `counter/main.tsx`, beside your
+`mullion` checkout, so that its import `../mullion/runtime/app.js` resolves.
+Then, from the directory that holds both:
+
+```sh
+node mullion/compiler/dist/cli.js build counter/main.tsx -o counter/counter
+./counter/counter
+```
+
+A build leaves `.mullion/` (the lowered TypeScript) and `main.ll` (the LLVM IR)
+next to the entry file; both can be ignored. `npm link` in the checkout puts a
+`mullion` command on your path.
+
+## Writing an app
+
+### State and rendering
+
+An app is a `render()` function that returns an element tree, plus whatever
+state it keeps in ordinary variables and objects. `run(cfg, render)` opens the
+window and enters the loop. There is no `useState` and no setter: after any
+input event, timer, network or media callback, the runtime calls `render()`
+again and paints the result. Something that changes state from outside those
+paths calls `invalidate()`.
+
+More windows come from `openWindow(cfg, render)`, each with its own render
+function. A `Win` can be hidden and shown, asked to close, and queried for
+focus and visibility; see [Tray and window lifecycle](#tray-and-window-lifecycle).
+
+### The dialect
+
+The amendments to TSX, all enforced by `tsc` at author time:
+
+- `button`, `field`, `scroll` and `popover` **must** carry a `key`. The arena is
+  rebuilt every frame; without a key the runtime cannot tell that the button you
+  pressed is the button you released over, or which list kept its scroll offset.
+  A `box` with `onClick`, or `text` that is `selectable`, should have one for
+  the same reason.
+- `text` takes **exactly one** string child. There is no inline markup: a text
+  node is one run of characters in one font. Colours and backgrounds can change
+  along it with `spans` (links, mentions), and nothing else can.
+- The style vocabulary is **closed**. `style={{ ... }}` must be an inline object
+  literal so it can be compiled away; unknown properties are a build error.
+- Colours are hex literals, folded to constants at compile time.
+- No fragments, no spread props, no `className`, no `dangerouslySetInnerHTML`.
+  A list is an array of elements: `{items.map((x) => <row key={x.id}>…</row>)}`,
+  and a conditional child is `cond ? [<a/>] : []`.
+- Event handlers must not capture the element tree. They may capture app state;
+  state must not point back at nodes, or the cycle leaks.
+
+The app is plain TypeScript otherwise, compiled by scriptc, so it can use
+`node:fs` for files, `process.env`, classes, closures and arrays. It cannot use
+anything that needs a JavaScript engine at runtime, such as `eval`.
+
+### Elements
+
+| element | what it is | props besides `key` and `style` |
+|---|---|---|
+| `box` | a column container (or a row with `style.row`) | `onClick`, `onContextMenu` |
+| `row` | a row container | same as `box` |
+| `text` | one string in one font | `spans`, `selectable`, `onSpanClick`, `onContextMenu` |
+| `button` | a pressable label; its child is one string | `onClick` (required) |
+| `field` | a text input, one line or several (`maxLines`) | `value`, `onInput` (required), `placeholder`, `onSubmit` |
+| `scroll` | a clipping container that scrolls | — |
+| `spacer` | takes leftover space | `grow` |
+| `image` | a PNG, JPEG, GIF or WebP from disk | `src`, `onError` |
+| `video` | a player's picture, or a silent looping clip | `player` or `src` |
+| `popover` | a floating menu or picker next to an anchor | `anchor`, `place`, `edge`, `onDismiss` |
+
+The full prop types, with their documentation, are in `runtime/jsx.d.ts`.
+
+### Styles
+
+| group | properties |
+|---|---|
+| size | `width`, `height`, `minWidth`, `minHeight`, `grow`, `maxLines` (field) |
+| spacing | `padding`, `paddingX`, `paddingY`, `paddingTop`, `paddingRight`, `paddingBottom`, `paddingLeft`, `gap` |
+| flex | `row`, `align` (`start` `center` `end` `stretch`), `justify` (`start` `center` `end` `between`) |
+| paint | `background`, `color`, `borderColor`, `borderWidth`, `radius`, `opacity` |
+| text | `fontSize`, `bold` |
+| clipping and scrolling | `clip`, `followEnd`, `keepAnchor` |
+| positioning | `position` (`static` `absolute`), `left`, `top`, `right`, `bottom`, `zIndex` |
+| images | `fit` (`contain` `cover` `fill`) |
+
+Layout follows CSS flexbox where that is predictable and departs where it is not:
+an item with a declared `height` keeps it under pressure instead of being
+squashed, and only a clipping box — a `scroll`, or anything with `clip` — gives up
+space when a container overflows. In CSS you would reach for `flex-shrink: 0` and
+`min-height: 0` to get the same result.
+
+### Runtime modules
+
+Apps import what they use from `runtime/`:
+
+| module | what it provides |
+|---|---|
+| `app` | `Config`, `run`, windows (`openWindow`, `hideWindow`, `activateWindow`, focus), `invalidate`, scrolling (`scrollToEnd`, `scrollToKey`, `scrollInfo`), `focusControl`, memory figures (`heapKb`, `privateKb`) |
+| `timers` | `setTimer`, `setInterval`, `onFrame`, `cancel`, `animate` with easing |
+| `fonts` | font faces and fallback chains (`useFaces`, `useFallbacks`), text measurement |
+| `http` | asynchronous HTTP/1.1 and HTTPS: `get`, `postJson`, `send` |
+| `ws` | WebSocket and secure WebSocket client |
+| `files` | file chooser, save dialog, folder chooser, file drops, opening files and web links |
+| `notifications` | desktop notifications with actions |
+| `tray` | system tray icons and menus |
+| `media` | audio and video playback, waveforms, probing |
+| `recording` | microphone capture to WAV |
+
+## How it works
+
+### The pipeline
 
 `mullion build app.tsx -o app` runs three stages:
 
@@ -65,12 +311,14 @@ between them is what the GPU driver charges anything that draws at all.
    enforced, so a violation is an ordinary type error with a caret under it.
 2. **Lower** TSX to plain TypeScript. Elements become calls on the runtime
    builders; style props become field assignments on a `Style` instance.
-3. **Compile** with scriptc to a native binary.
+3. **Compile** with scriptc to a native binary, linked against
+   `native/libmullion.a` through the FFI manifest `runtime/ffi.json`.
 
 scriptc has no JSX support of any kind. The lowering is entirely ours, which is
 the point: nothing that would need a reconciler survives to runtime.
+`apps/demo/main.ts` is an app written directly in the lowered shape.
 
-## Why it is React-shaped but is not React
+### Why it is React-shaped but is not React
 
 scriptc is reference counted. There is no tracing collector, so any cycle in the
 object graph is a leak that nothing will ever clean up. React's fiber tree is a
@@ -83,39 +331,10 @@ Identity across renders is carried by `key`, not by object identity — which is
 why the dialect requires a key on anything the runtime has to remember something
 about between frames.
 
-## The dialect
+### The native boundary
 
-Seven elements: `box`, `row`, `text`, `button`, `field`, `scroll`, `spacer`.
-
-```tsx
-<row style={{ gap: 12, align: "center" }}>
-  <text style={{ grow: 1, bold: true }}>{task.title}</text>
-  <button key="done" onClick={() => finish(task)}
-          style={{ paddingX: 16, radius: 8, background: "#4060dc", color: "#ffffff" }}>
-    Done
-  </button>
-</row>
-```
-
-The amendments, all enforced by `tsc` at author time:
-
-- `button`, `field` and `scroll` **must** carry a `key`. The arena is rebuilt
-  every frame; without a key the runtime cannot tell that the button you pressed
-  is the button you released over, or which list kept its scroll offset.
-- `text` takes **exactly one** string child. There is no inline markup: a text
-  node is one run of characters in one style, which is what the painter and the
-  measurer can actually handle.
-- The style vocabulary is **closed**. `style={{ ... }}` must be an inline object
-  literal so it can be compiled away; unknown properties are a build error.
-- Colours are hex literals, folded to constants at compile time.
-- No fragments, no spread props, no `className`, no `dangerouslySetInnerHTML`.
-- Event handlers must not capture the element tree. They may capture app state;
-  state must not point back at nodes, or the cycle leaks.
-
-## The native boundary
-
-`native/mullion.c` is the only native surface, and its shape is dictated by
-scriptc's FFI ABI rather than by preference:
+`native/mullion.c` is the only native surface besides networking, and its shape
+is dictated by scriptc's FFI ABI rather than by preference:
 
 - returns are scalar only, so every object lives in a **generation-tagged handle
   table** — a stale handle is rejected, not silently aliased to whatever now
@@ -131,6 +350,8 @@ the two sides swapped places between runs, so short measurements here are noise.
 
 A native binary that spun at 60 Hz over a static screen would have given away
 most of the efficiency this project exists to show.
+
+### Text
 
 Text runs are rasterised once and cached natively, keyed by (font, colour,
 string). The painter is immediate-mode with no retained scene graph; the cache is
@@ -168,7 +389,9 @@ graphs have no rasteriser here; a font that ships only those draws its glyphs
 as tofu, or not at all. A monochrome bitmap-only face takes the same scaled
 path and is tinted with the text colour.
 
-## Networking
+## Capabilities
+
+### Networking
 
 `native/http.c` is an asynchronous HTTP/1.1 client. Two constraints shaped it.
 
@@ -204,10 +427,10 @@ application is reading. `MULLION_WS_MAX_MSG` moves the ceiling.
 
 Both clients share `native/net.c`, which is where TLS lives. It is OpenSSL 3,
 linked from the system the way SDL is: `libssl.so.3` and `libcrypto.so.3`
-(1.0 MiB and 5.6 MiB on this machine, from the `openssl` package every Linux
-desktop already carries) are runtime dependencies, not shipped bytes. The code
-that drives them is 2 KB of text in the binary. Plain `http://` and `ws://` are
-unchanged for the loopback case and go nowhere near the TLS stack.
+(1.0 MiB and 5.6 MiB on the measuring machine, from the `openssl` package every
+Linux desktop already carries) are runtime dependencies, not shipped bytes. The
+code that drives them is 2 KB of text in the binary. Plain `http://` and
+`ws://` are unchanged for the loopback case and go nowhere near the TLS stack.
 
 `tests/net.sh` mints a CA for the run and stands up servers with a certificate
 it signed, one it signed for the wrong name, and one signed by nobody, so every
@@ -217,7 +440,7 @@ verdict the client can reach is reached deterministically without the network.
 speaking that app's own Effect RPC over the WebSocket. See
 [docs/t3code.md](docs/t3code.md) — including what it costs and why.
 
-## Files
+### Files
 
 `runtime/files.ts` asks the desktop for paths and hears about files dropped
 on a window. `chooseFiles(opts, done)` returns at once; the answer reaches
@@ -270,7 +493,7 @@ newline-separated paths (none to cancel), `pickfail:` with a reason, and
 queue, so what is under test is the path a real answer takes. `tests/files`
 covers the native boundary; `tests/files.sh` drives `apps/attach`.
 
-## Notifications
+### Notifications
 
 `runtime/notifications.ts` posts, replaces, and removes native desktop
 notifications through the
@@ -302,7 +525,7 @@ loop would pull from `ActionInvoked`; `tests/notifications` covers validation,
 replacement, removal, bounded capacity, UTF-8, action delivery, window raising,
 and shutdown cleanup.
 
-## Tray and window lifecycle
+### Tray and window lifecycle
 
 `runtime/tray.ts` exposes persistent SDL system trays without retaining native
 callbacks inside script. `createTray(iconPath, tooltip)` returns a `Tray`, or
@@ -319,6 +542,11 @@ to raise it. The event loop remains alive with a tray and no windows, but still
 blocks in `SDL_WaitEventTimeout` while idle. It exits naturally after the last
 window and tray are gone.
 
+Applications can distinguish control focus from OS-window visibility. Each
+`Win` exposes `windowFocused(win)` and `windowVisible(win)`, `isFocused()`
+answers whether any visible app window is focused, and `onWindowFocusChanged`
+reports per-window transitions.
+
 `MULLION_TRAY_TEST=1` replaces the platform tray with the same fixed handle
 tables and queues clicks through the same event path. The driver verbs
 `close` and `tray:key` cover close-to-tray, reopen, tray-only lifetime, and
@@ -326,7 +554,7 @@ explicit quit. `tests/tray` also covers ordering, mutations, stale handles,
 capacity and cleanup; a real desktop smoke test creates and destroys the SDL
 tray backend.
 
-## Images
+### Images
 
 `<image src>` reads PNG, JPEG, GIF and WebP; content decides, not the
 extension. An animated GIF or WebP shows its first frame on the full canvas —
@@ -348,7 +576,7 @@ state gets its placeholder painted next frame. `imageTry()` in
 `runtime/native.ts` is the same load returning the code instead of throwing,
 for probing a file before deciding what to render.
 
-## Media
+### Media
 
 `runtime/media` plays a local audio or video file: `open(path)` gives a
 `Player` with `play()`, `pause()`, `seek(seconds)`, `duration()`,
@@ -359,14 +587,16 @@ bins; `waveform()`, `waveformState()`, `waveformError()`, `onWaveform` and
 `onWaveformError` expose the independent result without making playback fail.
 `probe(path)` opens a file only to measure it -- `duration()` and the waveform
 -- with no sound device and no picture, for showing a recording's shape before
-it is played. A file is opened as itself only: playlists and references to
-other files or to the network are not followed.
+it is played. `listen(path)` plays a file's sound as `open()` does but never
+decodes its picture. A file is opened as itself only: playlists and references
+to other files or to the network are not followed.
 Playback rate is adjustable from 0.25x through 4x and remains in effect across
 pause, seek and replay. A `<video player={p}>`
 element draws the picture, laid out like an image -- the frame's own size
 unless one is imposed, then `fit: contain | cover | fill`. An audio file plays
 with no element at all, and a `<video>` bound to one paints only its
-background. `apps/player` is the whole thing in fifty lines.
+background. `<video src>` with no player plays a clip by itself, silent and
+looping, the way a GIF does. `apps/player` is the whole thing in a page of code.
 
 Playback lives in libmpv: demuxing, decoding, the clock and audio output are
 its, so the codecs are whatever the platform's ffmpeg carries (H.264, VP8/VP9,
@@ -411,7 +641,7 @@ on the spot -- a clip whose halves are red and blue, quiet/loud shaped audio,
 a tone, a text file -- and checks decoded frames, waveform bounds and envelope,
 worker disposal, and the high-level callback on a machine with no sound card.
 
-## Recording
+### Recording
 
 `runtime/recording` captures a microphone into a new application-owned WAV
 file. `devices()` refreshes the current input-device names; `start(path)`
@@ -437,7 +667,7 @@ and loud sections advance in real time without hardware. `tests/record.sh`
 checks input enumeration, levels, duration, handle bounds, private WAV headers,
 decoder acceptance, overwrite refusal, cancellation and exit cleanup.
 
-## Menus and popovers
+### Menus and popovers
 
 A `<popover>` floats above everything else, next to the element whose `key` it
 names as `anchor`. It takes no room in the row that declares it and no scroll
@@ -481,73 +711,115 @@ whatever route, focus returns to the anchor.
 of the window, and `apps/messages` is a small timeline with a per-message
 overflow menu.
 
-## Toolchain requirement
-
-Mullion needs a scriptc with the fix from `fix/ffi-bound-ambient-trap`. Stock
-0.0.35 classifies manifest-bound ambients as ambient-undefined, so a call whose
-result directly initialises a binding — `const t = muTicks();` — is dropped. The
-build exits 0 and the binary throws `ReferenceError` at runtime.
-
-`tests/toolchain.sh` fails loudly if the toolchain in use has this defect. There
-are no `| 0` workarounds anywhere in this repository.
-
-Point `MULLION_SCRIPTC` at the patched CLI; it defaults to
-`../scriptc-fork/packages/cli/dist/bootstrap.js`.
-
-The compiler carries the type environment its runtime needs. `runtime/app.ts`
-uses `process` and `runtime/http.ts` imports `node:fs`, and TypeScript would
-look for those types under the *app's* directory — so an app in a sibling
-repository is type-checked against the `@types/node` next to the compiler, not
-against whatever ambient packages happen to be installed where it lives. A
-consumer installs types only for what it uses itself. `tests/external.sh`
-builds such an app from a directory with no `node_modules` at all.
-
-## Build and test
+## Testing
 
 ```sh
-npm install
-./scripts/build.sh        # shim, compiler, apps, tests
+./scripts/build.sh
 ./tests/run.sh            # toolchain/external guards, unit, capability, network and UI tests
-python3 bench/measure.py   # the table above
-./out/tasks
 ```
 
 The end-to-end tests drive the real binary through the real dispatch path with a
 scripted input driver, against SDL's offscreen video driver so the window is
-exactly the size the app asked for:
+exactly the size the app asked for and no display is needed:
 
 ```sh
-MULLION_DRIVE="click:285,84|type:Delta|click:595,84|shot:/tmp/a.bmp" ./out/tasks
+SDL_VIDEODRIVER=offscreen \
+MULLION_DRIVE="click:285,84|type:Delta|click:@add|shot:/tmp/a.bmp" ./out/tasks
 ```
 
-Applications can distinguish control focus from OS-window visibility. Each
-`Win` exposes `windowFocused(win)` and `windowVisible(win)`, `isFocused()`
-answers whether any visible app window is focused, and `onWindowFocusChanged`
-reports per-window transitions. The driver accepts `focus` and `blur`
-(optionally followed by a 1-based window number) so background behavior is
-covered by the native event path in tests.
+Drive verbs, separated by `|`:
 
-## Alpha scope
+| verb | does |
+|---|---|
+| `click:x,y` / `click:@key` | press and release at a point, or at the centre of the node with that key |
+| `type:text` / `burst:text` | type text as one event, or one event per character before the next frame |
+| `shot:path.bmp` | write the window's frame to a BMP |
+| `focus` / `blur` (optionally `:N`) | give or take OS focus from window N (1-based) |
+| `close` | send the window a close request |
+| `tray:key` | pick a tray entry (with `MULLION_TRAY_TEST=1`) |
+| `pick:` / `pickfail:` / `drop:` | answer a file chooser or drop files (with `MULLION_DIALOG_TEST=1`) |
+| `notify:id,target` | activate a notification (with `MULLION_NOTIFICATION_TEST=1`) |
 
-Layout follows CSS flexbox where that is predictable and departs where it is not:
-an item with a declared `height` keeps it under pressure instead of being
-squashed, and only a clipping box — a `scroll`, or anything with `clip` — gives up
-space when a container overflows. In CSS you would reach for `flex-shrink: 0` and
-`min-height: 0` to get the same result.
+`tests/caps` reads a PNG fixture from `MULLION_TEST_PNG`; set it to any PNG on
+your machine if the default path does not exist.
 
-Present: flex layout (one axis per container, grow, shrink, gap, padding, alignment),
-absolute positioning with z-order and opacity, clipping, scroll containers with
-wheel and carried offsets, hit testing, hover, press, focus and tab order, text
-input with selection and clipboard, caret movement, wrapped and measured text
-with optional font fallback, colour emoji scaled to the line, PNG, JPEG, GIF and WebP images with fill/contain/cover, several
-top-level windows from one process, OS-window focus state and callbacks, timers
-and clock-driven animation, HTTP,
-HiDPI, rounded rectangles and borders, disk persistence, framebuffer capture,
-the desktop file chooser and file drops, audio and video playback with bounded
-asynchronous waveform peaks, anchored popovers for menus and pickers, and native
-desktop notifications with activation callbacks and window-raise requests.
-Persistent system trays, close interception, hide/show lifecycle, native
-microphone recording, input enumeration and selection are also present.
+### Environment variables
 
-Not yet: IME preedit, right-to-left text, accessibility,
-packaging beyond the bare binary. Linux and Wayland only.
+For apps and debugging:
+
+| variable | effect |
+|---|---|
+| `MULLION_STATS=1` | print frame count, memory (private, PSS, heap) and text cache figures at exit |
+| `MULLION_FRAME_LOG=1` | print where each frame's time went (render, layout, paint) and each busy turn of the loop |
+| `MULLION_DUMP=1` | report boxes whose content overflows them |
+| `MULLION_EXIT_AFTER=N` | exit after N painted frames |
+| `MULLION_CAPTURE=path.bmp` | with `MULLION_EXIT_AFTER`, save the last frame |
+| `MULLION_DRIVE=…` | scripted input, as above; `MULLION_DRIVE_TRACE=1` logs where each click landed |
+| `MULLION_IMAGE_BUDGET_MB` | decoded image cache budget (default 64) |
+| `MULLION_WS_MAX_MSG` | largest WebSocket message accepted |
+| `MULLION_VIDEO_SW=1` | decode and upload video in software instead of through GL |
+| `MULLION_SCRIPTC` | path to the scriptc CLI the compiler runs |
+
+Test doubles: `MULLION_DIALOG_TEST`, `MULLION_NOTIFICATION_TEST`,
+`MULLION_TRAY_TEST`, `MULLION_MEDIA_TEST` and `MULLION_RECORD_TEST` replace the
+desktop service with a deterministic one that goes through the same event path,
+as described in each section above.
+
+## Repository layout
+
+```
+compiler/src/     cli.ts (type-check, lower, invoke scriptc), lower.ts (TSX -> TS)
+runtime/          the runtime every app links: layout, events, paint, elements,
+                  windows and loop (app.ts), and one module per capability;
+                  jsx.d.ts is the dialect; ffi.json is the native manifest
+native/           the C shim: mullion.c (SDL, text, images, media, portals),
+                  net.c (TLS), http.c, ws.c; vendor/stb_image.h
+apps/             example and real applications (below)
+tests/            one directory per test app, one .sh per end-to-end test, run.sh
+bench/            measure.py, the Electron twin of the task app, bare-SDL floors
+scripts/          build.sh, build-native.sh, run-scriptc.sh
+docs/             t3code.md
+```
+
+## Example apps
+
+| app | what it shows |
+|---|---|
+| `apps/tasks` | the benchmark app: state, persistence to `~/.local/share/mullion`, keyboard and mouse, scrolling, a filter |
+| `apps/showcase` | images, absolute positioning, opacity, timers and animation, text selection and clipboard, a second window |
+| `apps/messages` | a chat timeline with a per-message overflow menu (`<popover>`) |
+| `apps/attach` | an attachment composer: file chooser and drag-and-drop |
+| `apps/player` | an audio and video player with seeking and speed |
+| `apps/glass` | a translucent window the compositor blurs behind |
+| `apps/t3` | a native front end for [t3code](docs/t3code.md) over its WebSocket RPC |
+| `apps/demo` | an app written directly in the lowered TypeScript shape |
+
+Run any of them from `out/` after `./scripts/build.sh`; `out/player` takes the
+file to play in `MULLION_MEDIA_FILE`.
+
+## Scope and limits
+
+Present: flex layout (one axis per container, grow, shrink, gap, padding,
+alignment), absolute positioning with z-order and opacity, clipping, scroll
+containers with wheel and carried offsets, hit testing, hover, press, focus and
+tab order, text input with selection and clipboard, multi-line fields, caret
+movement, wrapped and measured text with optional font fallback, coloured text
+spans, colour emoji scaled to the line, PNG, JPEG, GIF and WebP images with
+fill/contain/cover, several top-level windows from one process, translucent
+windows, OS-window focus state and callbacks, timers and clock-driven animation,
+HTTP(S) and WebSockets, HiDPI, rounded rectangles and borders, disk persistence,
+framebuffer capture, the desktop file chooser and file drops, opening files and
+links, audio and video playback with bounded asynchronous waveform peaks,
+anchored popovers for menus and pickers, native desktop notifications with
+activation callbacks and window-raise requests, persistent system trays, close
+interception, hide/show lifecycle, and native microphone recording with input
+enumeration and selection.
+
+Not yet: IME preedit, right-to-left text, accessibility, animated images,
+packaging beyond the bare binary, macOS and Windows.
+
+## License
+
+No license has been chosen yet. Until one is added, the code is all rights
+reserved. `native/vendor/stb_image.h` is public domain (see
+[native/vendor/README.md](native/vendor/README.md)).
