@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import {
   ERR_ARG, ERR_FULL, ERR_HANDLE, MEDIA_ENDED, MEDIA_FAILED, MEDIA_PAUSED, MEDIA_PLAYING,
   mediaClose, mediaCount, mediaDraw, mediaDurationMs, mediaError, mediaFrames, mediaHeight, mediaOpen,
-  mediaLoop, mediaProbe, mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaListen, mediaLoop, mediaProbe, mediaPause, mediaPlay, mediaPoll, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
   mediaState, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
   mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "../../runtime/native.js";
@@ -212,6 +212,19 @@ ok("a probed video decodes no picture",
    String(mediaWidth(probedClip)) + " " + String(mediaFrames(probedClip)));
 ok("a probed video has no still", mediaStill(probedClip, 32) < 0, String(mediaStill(probedClip, 32)));
 mediaClose(probedClip);
+
+// --- listening to a video plays its sound and never decodes its picture
+const heard = mediaListen(win, at("clip.mp4"));
+ok("a video opens to be heard", heard > 0, String(heard));
+ok("a heard video learns the streams", until(heard, () => mediaState(heard) === MEDIA_PAUSED, 5000),
+   mediaError(heard));
+ok("a heard video has its length", mediaDurationMs(heard) > 0, String(mediaDurationMs(heard)));
+ok("a heard video plays", mediaPlay(heard) === 0 &&
+   until(heard, () => mediaState(heard) === MEDIA_PLAYING && mediaTimeMs(heard) > 200, 3000),
+   String(mediaState(heard)) + " " + String(mediaTimeMs(heard)));
+ok("a heard video decodes no picture", mediaWidth(heard) === 0 && mediaFrames(heard) === 0,
+   String(mediaWidth(heard)) + " " + String(mediaFrames(heard)));
+mediaClose(heard);
 
 // A preview shows the opening frame without sound; a still of it is an image
 // of its own, scaled down, that outlives the player.

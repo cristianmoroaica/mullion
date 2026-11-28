@@ -12,7 +12,7 @@
 import {
   MEDIA_ENDED, MEDIA_FAILED, MEDIA_LOADING, MEDIA_PAUSED, MEDIA_PLAYING,
   errorName, mediaClose, mediaDurationMs, mediaError, mediaHeight, mediaOpen, mediaPause,
-  mediaLoop, mediaPlay, mediaPoll, mediaPreview, mediaProbe, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
+  mediaListen, mediaLoop, mediaPlay, mediaPoll, mediaPreview, mediaProbe, mediaRateX1000, mediaSeek, mediaSeeking, mediaSetRate,
   mediaFrames, mediaState, mediaStill, mediaTimeMs, mediaWaveformCount, mediaWaveformError,
   mediaWaveformPeakX1000, mediaWaveformStart, mediaWaveformState, mediaWidth
 } from "./native.js";
@@ -69,6 +69,8 @@ export class Player {
   picture: boolean = false;
   /** Opened by `loop`: silent, playing, and starting over at its end. */
   looping: boolean = false;
+  /** Opened by `listen`: its sound, never its picture. */
+  soundOnly: boolean = false;
   sawFrame: boolean = false;
 
   constructor(path: string) { this.path = path; }
@@ -186,7 +188,8 @@ export function useMediaWindow(win: number): void {
 }
 
 function tryOpen(p: Player): void {
-  const h = p.looping ? mediaLoop(mediaWindow, p.path) :
+  const h = p.soundOnly ? mediaListen(mediaWindow, p.path) :
+    p.looping ? mediaLoop(mediaWindow, p.path) :
     p.picture ? mediaPreview(mediaWindow, p.path) :
     p.silent ? mediaProbe(mediaWindow, p.path) : mediaOpen(mediaWindow, p.path);
   if (h > 0) {
@@ -208,6 +211,17 @@ function tryOpen(p: Player): void {
  *  message with a note on it rather than a crash. */
 export function open(path: string): Player {
   const p = new Player(path);
+  players.push(p);
+  if (mediaWindow > 0) tryOpen(p);
+  return p;
+}
+
+/** Open `path` to hear it: a player like `open`'s, paused, whose picture,
+ *  if the file has one, is never decoded. For listening to a video where
+ *  nothing would draw it. */
+export function listen(path: string): Player {
+  const p = new Player(path);
+  p.soundOnly = true;
   players.push(p);
   if (mediaWindow > 0) tryOpen(p);
   return p;

@@ -93,6 +93,7 @@ declare function muMediaOpen(win: number, path: string): number;
 declare function muMediaProbe(win: number, path: string): number;
 declare function muMediaPreview(win: number, path: string): number;
 declare function muMediaLoop(win: number, path: string): number;
+declare function muMediaListen(win: number, path: string): number;
 declare function muMediaStill(m: number, maxSide: number): number;
 declare function muMediaPoll(m: number): number;
 declare function muMediaState(m: number): number;
@@ -424,6 +425,7 @@ export function mediaProbe(win: number, path: string): number { return muMediaPr
 export function mediaPreview(win: number, path: string): number { return muMediaPreview(win, path); }
 /** Open a clip silent and playing, starting over at its end, like a GIF. */
 export function mediaLoop(win: number, path: string): number { return muMediaLoop(win, path); }
+export function mediaListen(win: number, path: string): number { return muMediaListen(win, path); }
 /** A new image of the frame showing, at most `maxSide` on its longer side;
  *  negative before the first frame. The caller closes it. */
 export function mediaStill(m: number, maxSide: number): number { return muMediaStill(m, maxSide); }

@@ -2428,7 +2428,8 @@ static void media_release(MuMedia *m) {
 // file never grows the process with it.
 // `quiet`: 0 a player; 1 measured only, no sound device and no picture; 2 no
 // sound device but a picture, for taking a still; 3 a picture only, playing
-// from the start and over again, as a GIF does.
+// from the start and over again, as a GIF does; 4 the sound only, a video
+// heard without its picture.
 static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) {
   MuWin *ws = win_of(win);
   if (!ws) return MU_ERR_HANDLE;
@@ -2500,9 +2501,9 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   // start mpv's own thread does that waiting, so a render returns at once and
   // input is not held up while a GIF plays. A/V sync is unchanged.
   mpv_set_option_string(h, "video-timing-offset", "0");
-  if (quiet || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
-  if (quiet == 1) mpv_set_option_string(h, "vid", "no");
-  if (quiet >= 2) mpv_set_option_string(h, "aid", "no");
+  if ((quiet && quiet != 4) || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
+  if (quiet == 1 || quiet == 4) mpv_set_option_string(h, "vid", "no");
+  if (quiet == 2 || quiet == 3) mpv_set_option_string(h, "aid", "no");
   if (quiet == 3) {
     // A clip that loops is a few seconds shown small, so it gets one decoding
     // thread and starts playing as soon as it is open.
@@ -2582,6 +2583,12 @@ int mu_media_preview(int win, const uint8_t *path, size_t len) {
 // starting over at its end for as long as it is open.
 int mu_media_loop(int win, const uint8_t *path, size_t len) {
   return media_open_with(win, path, len, 3);
+}
+
+// Open a file to hear it: its sound plays as a player's does, but no picture is
+// decoded, so a video can be listened to where nothing would draw it.
+int mu_media_listen(int win, const uint8_t *path, size_t len) {
+  return media_open_with(win, path, len, 4);
 }
 
 // The frame the player is showing, as a new image no larger than `max_side`
