@@ -1765,6 +1765,23 @@ typedef struct {
   int                 frames;            // frames uploaded so far
   int                 gl;                // drawn by mpv on the GPU into `tex` through `fbo`
   GLuint              fbo;
+  // mpv's properties as it last reported them. Reading one from mpv waits for
+  // its core, which is busy for 100-200 ms while a file opens, a decoder
+  // starts or a clip loops, so they are observed and kept here instead.
+  int64_t             p_w, p_h, p_dw, p_dh;
+  int                 p_pause, p_eof;
+  double              p_speed, p_dur, p_pos;
+  double              seek_to;           // where the clock reads after a seek
+  int                 pos_fresh;         // mpv has reported the clock since it took the seek
+  int                 pause_writes;      // pause/speed changes mpv has not
+  int                 speed_writes;      // answered yet; its reports wait
+  int                 seek_writes;       // seeks mpv has not answered yet
+  int                 load_reads;        // sizes and length asked for on load
+  // After a seek lands, the end is asked for a few times: paused, nothing makes
+  // mpv report it, and a seek past the end reaches it just after landing.
+  int                 eof_tag, eof_reading;
+  Uint64              eof_last, eof_until;
+  Uint64              restart_at;        // mpv restarted from a seek; its frame is due
   char                err[160];
   char                path[1024];
   SDL_Thread         *wave_thread;
@@ -2163,21 +2180,92 @@ static void media_surface(MuMedia *m, int64_t w, int64_t h) {
 // exist before the first frame. The display size -- the one that honours a
 // non-square pixel aspect -- only arrives when the video output configures
 // itself, and media_poll swaps the surface for one that size then.
-static void media_loaded(MuMedia *m) {
-  m->loaded = 1;
-  int64_t w = 0, h = 0;
-  if (mpv_get_property(m->h, "width", MPV_FORMAT_INT64, &w) < 0 ||
-      mpv_get_property(m->h, "height", MPV_FORMAT_INT64, &h) < 0)
-    return;
-  media_surface(m, w, h);
+static void media_resize(MuMedia *m) {
+  if (!m->loaded) return;
+  if (m->p_dw > 0 && m->p_dh > 0) media_surface(m, m->p_dw, m->p_dh);
+  else media_surface(m, m->p_w, m->p_h);
 }
 
-static void media_reconfigured(MuMedia *m) {
-  int64_t w = 0, h = 0;
-  if (mpv_get_property(m->h, "dwidth", MPV_FORMAT_INT64, &w) < 0 ||
-      mpv_get_property(m->h, "dheight", MPV_FORMAT_INT64, &h) < 0)
-    return;
-  media_surface(m, w, h);
+// The properties a player reads, by the id mpv reports them under.
+enum { P_WIDTH = 1, P_HEIGHT, P_DWIDTH, P_DHEIGHT, P_PAUSE, P_EOF, P_SPEED, P_DURATION, P_TIME };
+enum { R_PAUSE = 100, R_SPEED, R_SEEK };
+// Asked for once the file is loaded: mpv reports a property some time after
+// the change, so a report may come after FILE_LOADED, and an app told the
+// player is ready reads its length and size straight away.
+static const struct { uint64_t id; const char *name; mpv_format format; } media_load_reads[] = {
+  { P_WIDTH, "width", MPV_FORMAT_INT64 }, { P_HEIGHT, "height", MPV_FORMAT_INT64 },
+  { P_DURATION, "duration", MPV_FORMAT_DOUBLE },
+};
+#define MEDIA_LOAD_READ 200
+#define MEDIA_EOF_READ  1000            // + the tag of the landing it is for
+#define MEDIA_EOF_TAGS  1000
+
+static void media_read_eof(MuMedia *m) {
+  if (mpv_get_property_async(m->h, MEDIA_EOF_READ + (uint64_t)m->eof_tag, "eof-reached", MPV_FORMAT_FLAG) < 0) return;
+  m->eof_reading = m->eof_tag;
+  m->eof_last = SDL_GetTicks();
+}
+
+// A seek has landed, or will not: ask where playback is, now and for a moment.
+static void media_landed(MuMedia *m) {
+  m->seeking = 0;
+  m->restart_at = 0;
+  m->eof_tag = (m->eof_tag + 1) % MEDIA_EOF_TAGS;
+  m->eof_until = SDL_GetTicks() + 1500;
+  media_read_eof(m);
+}
+
+static void media_observe(mpv_handle *h) {
+  mpv_observe_property(h, P_WIDTH,    "width",       MPV_FORMAT_INT64);
+  mpv_observe_property(h, P_HEIGHT,   "height",      MPV_FORMAT_INT64);
+  mpv_observe_property(h, P_DWIDTH,   "dwidth",      MPV_FORMAT_INT64);
+  mpv_observe_property(h, P_DHEIGHT,  "dheight",     MPV_FORMAT_INT64);
+  mpv_observe_property(h, P_PAUSE,    "pause",       MPV_FORMAT_FLAG);
+  mpv_observe_property(h, P_EOF,      "eof-reached", MPV_FORMAT_FLAG);
+  mpv_observe_property(h, P_SPEED,    "speed",       MPV_FORMAT_DOUBLE);
+  mpv_observe_property(h, P_DURATION, "duration",    MPV_FORMAT_DOUBLE);
+  mpv_observe_property(h, P_TIME,     "time-pos",    MPV_FORMAT_DOUBLE);
+}
+
+// The end, as the app sees it, follows mpv's report of it, except while a
+// seek is in flight: a report from then may describe where playback was. mpv
+// only reports a value that differs from the last one it sent, so once the
+// seek has landed the value is asked for (media_read_eof), not waited for.
+static int media_apply_eof(MuMedia *m) {
+  if (m->seeking || !m->loaded || m->failed || m->p_eof == m->ended) return 0;
+  m->ended = m->p_eof;
+  return 1;
+}
+
+// Take one property report. Returns whether anything an app could see changed.
+static int media_property(MuMedia *m, uint64_t id, mpv_event *e) {
+  mpv_event_property *p = (mpv_event_property *)e->data;
+  int have = p->format != MPV_FORMAT_NONE && p->data;
+  int64_t n = have && p->format == MPV_FORMAT_INT64 ? *(int64_t *)p->data : 0;
+  int flag = have && p->format == MPV_FORMAT_FLAG ? *(int *)p->data : 0;
+  double d = have && p->format == MPV_FORMAT_DOUBLE ? *(double *)p->data : 0;
+  switch (id) {
+    case P_WIDTH:   m->p_w = n;  media_resize(m); return 1;
+    case P_HEIGHT:  m->p_h = n;  media_resize(m); return 1;
+    case P_DWIDTH:  m->p_dw = n; media_resize(m); return 1;
+    case P_DHEIGHT: m->p_dh = n; media_resize(m); return 1;
+    case P_PAUSE:
+      if (!have || m->pause_writes > 0 || flag == m->p_pause) return 0;
+      m->p_pause = flag;
+      return 1;
+    case P_EOF:
+      m->p_eof = flag;
+      return media_apply_eof(m);
+    case P_SPEED:
+      if (have && m->speed_writes == 0) m->p_speed = d;
+      return 0;
+    case P_DURATION: m->p_dur = d; return 1;
+    case P_TIME:
+      m->p_pos = d;
+      if (m->seek_writes == 0) m->pos_fresh = 1;
+      return 0;
+  }
+  return 0;
 }
 
 // mpv draws the frame into the texture's framebuffer in the video context;
@@ -2229,13 +2317,56 @@ static int media_poll(MuMedia *m) {
   for (;;) {
     mpv_event *e = mpv_wait_event(m->h, 0);
     if (e->event_id == MPV_EVENT_NONE) break;
-    if (e->event_id == MPV_EVENT_FILE_LOADED) { media_loaded(m); changed = 1; }
-    else if (e->event_id == MPV_EVENT_VIDEO_RECONFIG) { media_reconfigured(m); changed = 1; }
-    // Emitted once the first frame after a seek has reached the video output,
-    // so by the time it is drained the target frame is rendered or pending
-    // below. A frame queued before the seek may be rendered in the meantime;
-    // that is why the clock alone does not say the seek has landed.
-    else if (e->event_id == MPV_EVENT_PLAYBACK_RESTART) { m->seeking = 0; changed = 1; }
+    if (e->event_id == MPV_EVENT_PROPERTY_CHANGE) { if (media_property(m, e->reply_userdata, e)) changed = 1; }
+    else if (e->event_id == MPV_EVENT_FILE_LOADED) {
+      m->load_reads = 0;
+      for (size_t i = 0; i < SDL_arraysize(media_load_reads); i++)
+        if (mpv_get_property_async(m->h, MEDIA_LOAD_READ + i, media_load_reads[i].name, media_load_reads[i].format) >= 0)
+          m->load_reads++;
+      if (m->load_reads == 0) { m->loaded = 1; media_resize(m); changed = 1; }
+    }
+    else if (e->event_id == MPV_EVENT_GET_PROPERTY_REPLY) {
+      uint64_t i = e->reply_userdata - MEDIA_LOAD_READ;
+      if (e->reply_userdata >= MEDIA_EOF_READ) {
+        // An answer for an earlier landing may describe a later seek's start.
+        if (e->reply_userdata - MEDIA_EOF_READ == (uint64_t)m->eof_tag) {
+          m->eof_reading = -1;
+          if (media_property(m, P_EOF, e)) changed = 1;
+          if (m->p_eof) m->eof_until = 0;
+        }
+      } else if (e->reply_userdata >= MEDIA_LOAD_READ && i < SDL_arraysize(media_load_reads) && m->load_reads > 0) {
+        media_property(m, media_load_reads[i].id, e);
+        if (--m->load_reads == 0) { m->loaded = 1; media_resize(m); media_apply_eof(m); changed = 1; }
+      }
+    }
+    else if (e->event_id == MPV_EVENT_VIDEO_RECONFIG) { media_resize(m); changed = 1; }
+    else if (e->event_id == MPV_EVENT_SET_PROPERTY_REPLY) {
+      if (e->reply_userdata == R_PAUSE && m->pause_writes > 0) m->pause_writes--;
+      if (e->reply_userdata == R_SPEED && m->speed_writes > 0) m->speed_writes--;
+    }
+    // A seek mpv refused never restarts playback; the clock goes back to mpv's.
+    else if (e->event_id == MPV_EVENT_COMMAND_REPLY) {
+      if (e->reply_userdata == R_SEEK && m->seek_writes > 0) {
+        m->seek_writes--;
+        if (e->error < 0) media_landed(m);
+        changed = 1;
+      }
+    }
+    // Emitted once mpv restarts from a seek, which can be just before the
+    // frame it landed on reaches the render context. A seek with a picture
+    // has landed once that frame is drawn below; one without, here. A frame
+    // queued before the seek may be drawn in the meantime; that is why the
+    // clock alone does not say the seek has landed. Restarts mpv makes on its
+    // own (playback starting, a loop starting over) are not landings, nor is
+    // one queued before mpv took the seek: it answers a seek before it
+    // restarts from it.
+    else if (e->event_id == MPV_EVENT_PLAYBACK_RESTART) {
+      if (m->seeking && m->seek_writes == 0) {
+        if (m->tex && !m->failed) m->restart_at = SDL_GetTicks();
+        else media_landed(m);
+      }
+      changed = 1;
+    }
     else if (e->event_id == MPV_EVENT_END_FILE) {
       mpv_event_end_file *ef = (mpv_event_end_file *)e->data;
       if (ef->reason == MPV_END_FILE_REASON_ERROR) {
@@ -2250,14 +2381,15 @@ static int media_poll(MuMedia *m) {
   }
   if (m->tex && (mpv_render_context_update(m->rc) & MPV_RENDER_UPDATE_FRAME)) {
     media_render(m);
+    if (m->restart_at) media_landed(m);
     changed = 1;
   }
-  if (m->loaded && !m->failed) {
-    int eof = 0;
-    if (mpv_get_property(m->h, "eof-reached", MPV_FORMAT_FLAG, &eof) >= 0 && eof != m->ended) {
-      m->ended = eof;
-      changed = 1;
-    }
+  // A frame that never comes (nowhere to draw it) does not hold a seek open.
+  if (m->restart_at && SDL_GetTicks() - m->restart_at > 500) { media_landed(m); changed = 1; }
+  if (m->eof_until && m->eof_reading < 0 && !m->seeking) {
+    Uint64 now = SDL_GetTicks();
+    if (now >= m->eof_until) m->eof_until = 0;
+    else if (now - m->eof_last >= 50) media_read_eof(m);
   }
   return changed;
 }
@@ -2279,6 +2411,11 @@ static void media_release(MuMedia *m) {
   m->rc = NULL; m->h = NULL; m->tex = NULL; m->buf = NULL; m->gl = 0; m->fbo = 0;
   m->used = 0; m->loaded = 0; m->failed = 0; m->ended = 0; m->seeking = 0;
   m->w = 0; m->h_px = 0; m->frames = 0; m->err[0] = '\0';
+  m->p_w = m->p_h = m->p_dw = m->p_dh = 0; m->p_pause = 1; m->p_eof = 0;
+  m->p_speed = 1.0; m->p_dur = 0; m->p_pos = 0; m->seek_to = 0;
+  m->pause_writes = 0; m->speed_writes = 0; m->seek_writes = 0; m->load_reads = 0;
+  m->eof_reading = -1; m->eof_last = 0; m->eof_until = 0; m->restart_at = 0;
+  m->pos_fresh = 1;
   m->path[0] = '\0'; m->wave_bins = 0; m->wave_count = 0; m->wave_err[0] = '\0';
   SDL_memset(m->wave_peak, 0, sizeof(m->wave_peak));
   SDL_SetAtomicInt(&m->wave_state, 0);
@@ -2398,6 +2535,12 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   }
 
   m->h = h; m->rc = rc; m->win = win; m->gl = gl; m->fbo = 0;
+  m->p_w = m->p_h = m->p_dw = m->p_dh = 0; m->p_eof = 0;
+  m->p_pause = quiet == 3 ? 0 : 1;
+  m->p_speed = 1.0; m->p_dur = 0; m->p_pos = 0; m->seek_to = 0;
+  m->pause_writes = 0; m->speed_writes = 0; m->seek_writes = 0; m->load_reads = 0;
+  m->eof_reading = -1; m->eof_last = 0; m->eof_until = 0; m->restart_at = 0;
+  m->pos_fresh = 1;
   SDL_strlcpy(m->path, buf, sizeof(m->path));
   m->gen = (m->gen + 1) & 0x7ffff;
   m->used = 1;
@@ -2407,9 +2550,12 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   SDL_SetAtomicInt(&m->woke, 0);
   mpv_set_wakeup_callback(h, media_wake, m);
   mpv_render_context_set_update_callback(rc, media_wake, m);
+  media_observe(h);
 
+  // Asynchronous, like every request below: mpv answers once its core gets to
+  // it, and a file it cannot open is reported as the end of it, with an error.
   const char *cmd[] = { "loadfile", buf, NULL };
-  if (mpv_command(h, cmd) < 0) { media_release(m); return MU_ERR_PLATFORM; }
+  if (mpv_command_async(h, 0, cmd) < 0) { media_release(m); return MU_ERR_PLATFORM; }
   return mu_pack(slot, m->gen);
 }
 
@@ -2508,28 +2654,47 @@ int mu_media_state(int media) {
   if (m->failed) return -1;
   if (!m->loaded) return 0;
   if (m->ended) return 3;
-  int paused = 1;
-  mpv_get_property(m->h, "pause", MPV_FORMAT_FLAG, &paused);
-  return paused ? 1 : 2;
+  return m->p_pause ? 1 : 2;
+}
+
+// Pause or resume. The reply is awaited by nobody: the state reads the new
+// value at once, and mpv's reports of the old one are not taken until it has
+// answered.
+static int media_set_pause(MuMedia *m, int pause) {
+  int flag = pause;
+  if (mpv_set_property_async(m->h, R_PAUSE, "pause", MPV_FORMAT_FLAG, &flag) < 0) return MU_ERR_PLATFORM;
+  m->pause_writes++;
+  m->p_pause = pause;
+  return MU_OK;
+}
+
+static int media_seek_to(MuMedia *m, double at) {
+  char spec[32];
+  SDL_snprintf(spec, sizeof(spec), "%.3f", at);
+  const char *cmd[] = { "seek", spec, "absolute+exact", NULL };
+  if (mpv_command_async(m->h, R_SEEK, cmd) < 0) return MU_ERR_PLATFORM;
+  m->seeking = 1;
+  m->restart_at = 0;
+  m->seek_writes++;
+  m->seek_to = at;
+  m->pos_fresh = 0;
+  m->ended = 0;
+  return MU_OK;
 }
 
 int mu_media_play(int media) {
   MuMedia *m = media_of(media);
   if (!m) return MU_ERR_HANDLE;
   if (m->failed) return MU_ERR_ARG;
-  if (m->ended) {
-    const char *cmd[] = { "seek", "0", "absolute+exact", NULL };
-    if (mpv_command(m->h, cmd) >= 0) m->seeking = 1;
-    m->ended = 0;
-  }
-  return mpv_set_property_string(m->h, "pause", "no") < 0 ? MU_ERR_PLATFORM : MU_OK;
+  if (m->ended && media_seek_to(m, 0) != MU_OK) m->ended = 0;
+  return media_set_pause(m, 0);
 }
 
 int mu_media_pause(int media) {
   MuMedia *m = media_of(media);
   if (!m) return MU_ERR_HANDLE;
   if (m->failed) return MU_ERR_ARG;
-  return mpv_set_property_string(m->h, "pause", "yes") < 0 ? MU_ERR_PLATFORM : MU_OK;
+  return media_set_pause(m, 1);
 }
 
 // Playback speed, as a fixed-point scalar for the integer-only FFI. Keep the
@@ -2538,10 +2703,7 @@ int mu_media_pause(int media) {
 int mu_media_rate_x1000(int media) {
   MuMedia *m = media_of(media);
   if (!m) return MU_ERR_HANDLE;
-  double rate = 1.0;
-  if (mpv_get_property(m->h, "speed", MPV_FORMAT_DOUBLE, &rate) < 0)
-    return MU_ERR_PLATFORM;
-  return (int)(rate * 1000.0 + 0.5);
+  return (int)(m->p_speed * 1000.0 + 0.5);
 }
 
 int mu_media_set_rate(int media, int rate_x1000) {
@@ -2549,8 +2711,10 @@ int mu_media_set_rate(int media, int rate_x1000) {
   if (!m) return MU_ERR_HANDLE;
   if (m->failed || rate_x1000 < 250 || rate_x1000 > 4000) return MU_ERR_ARG;
   double rate = (double)rate_x1000 / 1000.0;
-  return mpv_set_property(m->h, "speed", MPV_FORMAT_DOUBLE, &rate) < 0
-           ? MU_ERR_PLATFORM : MU_OK;
+  if (mpv_set_property_async(m->h, R_SPEED, "speed", MPV_FORMAT_DOUBLE, &rate) < 0) return MU_ERR_PLATFORM;
+  m->speed_writes++;
+  m->p_speed = rate;
+  return MU_OK;
 }
 
 // Absolute, frame-exact. Refused until the streams are known, because mpv
@@ -2560,28 +2724,28 @@ int mu_media_seek(int media, int ms) {
   if (!m) return MU_ERR_HANDLE;
   if (m->failed || !m->loaded) return MU_ERR_ARG;
   if (ms < 0) ms = 0;
-  char at[32];
-  SDL_snprintf(at, sizeof(at), "%d.%03d", ms / 1000, ms % 1000);
-  const char *cmd[] = { "seek", at, "absolute+exact", NULL };
-  if (mpv_command(m->h, cmd) < 0) return MU_ERR_PLATFORM;
-  m->ended = 0;
-  m->seeking = 1;
-  return MU_OK;
+  return media_seek_to(m, ms / 1000.0);
 }
 
 // Whether a seek is still in flight: the clock may already read the target
 // while the picture still shows where playback was.
 int mu_media_seeking(int media) { MuMedia *m = media_of(media); return m ? (m->seeking != 0) : MU_ERR_HANDLE; }
 
-static int media_ms(MuMedia *m, const char *prop) {
-  double v = 0;
-  if (mpv_get_property(m->h, prop, MPV_FORMAT_DOUBLE, &v) < 0 || v < 0) return 0;
+static int media_ms(double v) {
+  if (v < 0) return 0;
   if (v > 2147483.0) return 2147483647;
   return (int)(v * 1000.0 + 0.5);
 }
 
-int mu_media_duration_ms(int media) { MuMedia *m = media_of(media); return m ? media_ms(m, "duration") : MU_ERR_HANDLE; }
-int mu_media_time_ms(int media)     { MuMedia *m = media_of(media); return m ? media_ms(m, "time-pos") : MU_ERR_HANDLE; }
+int mu_media_duration_ms(int media) { MuMedia *m = media_of(media); return m ? media_ms(m->p_dur) : MU_ERR_HANDLE; }
+// After a seek the clock reads its target, as mpv's own does, until mpv
+// reports where playback is: a report queued before mpv took the seek says
+// where it was.
+int mu_media_time_ms(int media) {
+  MuMedia *m = media_of(media);
+  if (!m) return MU_ERR_HANDLE;
+  return media_ms(m->seeking || !m->pos_fresh ? m->seek_to : m->p_pos);
+}
 int mu_media_width(int media)       { MuMedia *m = media_of(media); return m ? m->w : MU_ERR_HANDLE; }
 int mu_media_height(int media)      { MuMedia *m = media_of(media); return m ? m->h_px : MU_ERR_HANDLE; }
 int mu_media_frames(int media)      { MuMedia *m = media_of(media); return m ? m->frames : MU_ERR_HANDLE; }
