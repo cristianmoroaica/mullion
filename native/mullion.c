@@ -2357,6 +2357,12 @@ static int media_open_with(int win, const uint8_t *path, size_t len, int quiet) 
   // a few seconds of a phone clip ahead, one behind for a short seek back.
   mpv_set_option_string(h, "demuxer-max-bytes", "8388608");
   mpv_set_option_string(h, "demuxer-max-back-bytes", "1048576");
+  // mpv hands a frame over early and then makes mpv_render_context_render
+  // sleep until the frame is due: up to a whole frame, 33 ms at 30 fps, on the
+  // app's only thread, for every frame of every clip on screen. With no head
+  // start mpv's own thread does that waiting, so a render returns at once and
+  // input is not held up while a GIF plays. A/V sync is unchanged.
+  mpv_set_option_string(h, "video-timing-offset", "0");
   if (quiet || getenv("MULLION_MEDIA_TEST")) mpv_set_option_string(h, "ao", "null");
   if (quiet == 1) mpv_set_option_string(h, "vid", "no");
   if (quiet >= 2) mpv_set_option_string(h, "aid", "no");
