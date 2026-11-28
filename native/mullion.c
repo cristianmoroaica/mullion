@@ -233,6 +233,16 @@ static MuFont *font_of(int h) {
 
 int mu_init(void) {
   if (g_ready) return MU_OK;
+  // glibc raises its mmap threshold each time a large block is freed, up to
+  // 32 MB, so after the first video player closes, every later decoder frame
+  // (8 MB at 1080p) and readback buffer comes from the heap and the per-thread
+  // arenas instead, and stays there once freed: a chat with a dozen videos
+  // held 270 MB of anonymous memory, 140 MB of it freed but never returned.
+  // Fixing the threshold at its 128 KB default keeps large blocks in their
+  // own mappings, which go back to the system on free. FFmpeg pools frame
+  // buffers while a clip plays, so playback costs no measurable CPU for it.
+  // Set before SDL, the GL driver or a decoder starts a thread.
+  mallopt(M_MMAP_THRESHOLD, 128 * 1024);
   if (!SDL_Init(SDL_INIT_VIDEO)) return MU_ERR_PLATFORM;
   if (!TTF_Init()) { SDL_Quit(); return MU_ERR_PLATFORM; }
   g_ready = 1;
