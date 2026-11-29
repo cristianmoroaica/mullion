@@ -47,10 +47,6 @@ mullion build counter.tsx -o counter   # ~4 s, about a 1 MB executable
 ./counter
 ```
 
-Mullion is written by Cristian Moroaica together with
-[Claude](https://www.anthropic.com/claude), Anthropic's AI model, working as a
-coding agent. Much of it was written in that pairing.
-
 ## Built for agents
 
 Mullion is meant to be written by AI coding agents as much as by people, and
