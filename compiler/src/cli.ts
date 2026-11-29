@@ -129,6 +129,10 @@ function build(entry: string, output: string, extraArgs: string[]): void {
   const outDir = path.join(appDir, ".mullion");
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
+  // scriptc compiles only ES modules and takes the module kind from the
+  // nearest package.json. An app inside a "type": "commonjs" package (an
+  // Electron app being ported, say) would otherwise be refused.
+  fs.writeFileSync(path.join(outDir, "package.json"), '{ "type": "module" }\n');
 
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   let generatedEntry = "";
