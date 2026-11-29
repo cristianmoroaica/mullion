@@ -22,6 +22,10 @@ function poll(): void {
   phase = parsed.sync.phase + " " + String(parsed.sync.unread);
 }
 
+// The first parses allocate the parser's own tables once (about 150 KiB on
+// scriptc 0.4.17). Take the baseline after them, so it measures what repeated
+// parses keep, not that one-time cost.
+for (let i = 0; i < 100; i++) poll();
 const before = heapKb();
 for (let i = 0; i < 20000; i++) poll();
 console.log("loop parses 20000 heap_before " + String(before) + " heap_after " + String(heapKb()));
