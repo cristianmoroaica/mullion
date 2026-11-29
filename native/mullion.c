@@ -4506,7 +4506,13 @@ int mu_mem_kb(int which) {
 
 int mu_rss_kb(void) { return mu_mem_kb(MU_MEM_RSS); }
 
+int mu_waker_stop(void);
+
 int mu_quit(void) {
+  // SDL_Quit disconnects (frees) the Wayland display, and the waker may be
+  // prepared to read it and blocked in poll; stop it first. Idempotent, so
+  // the runtime's own stop afterwards is a no-op.
+  mu_waker_stop();
   notification_bus_close();
   memset(g_test_notification, 0, sizeof(g_test_notification));
   g_notification_action_ready = 0;

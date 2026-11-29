@@ -1018,6 +1018,8 @@ export async function runLoop(): Promise<void> {
   closeAll();
   trayDisposeAll();
   for (let i = 0; i < wins.length; i++) if (wins[i]!.open) closeWindow(wins[i]!);
+  // quit() stops the waker natively before SDL_Quit frees the display;
+  // stopWaking() then only releases the callback registration.
   quit();
   // The app is its UI: with the UI gone the process ends, even with a server
   // listening or a watch open. process.exit runs 'exit' listeners first.

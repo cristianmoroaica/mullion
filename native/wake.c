@@ -191,8 +191,10 @@ int mu_waker_stop(void) {
   pthread_mutex_unlock(&g_m);
   mu_wake();
   pthread_join(g_thread, NULL);
-  // The eventfd stays open; see mu_waker_start.
+  // The eventfd stays open; see mu_waker_start. The display is about to go
+  // (mu_quit stops the waker before SDL_Quit), so forget it.
   g_disp = -1;
+  g_wl = NULL;
   g_running = false;
   return 0;
 }
