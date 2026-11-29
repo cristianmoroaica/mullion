@@ -782,8 +782,8 @@ Drive verbs, separated by `|`:
 | `pick:` / `pickfail:` / `drop:` | answer a file chooser or drop files (with `MULLION_DIALOG_TEST=1`) |
 | `notify:id,target` | activate a notification (with `MULLION_NOTIFICATION_TEST=1`) |
 
-`tests/caps` reads a PNG fixture from `MULLION_TEST_PNG`; set it to any PNG on
-your machine if the default path does not exist.
+`tests/caps` decodes `tests/caps/fixture.png`; set `MULLION_TEST_PNG` to try
+another PNG.
 
 ### Environment variables
 

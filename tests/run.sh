@@ -24,7 +24,7 @@ if SDL_VIDEODRIVER=offscreen ./out/unit; then :; else status=1; fi
 
 echo
 echo "capabilities"
-if SDL_VIDEODRIVER=offscreen MULLION_TEST_PNG="${MULLION_TEST_PNG:-/opt/t3code-bin/usr/share/icons/hicolor/128x128/apps/t3code.png}" ./out/caps; then :; else status=1; fi
+if SDL_VIDEODRIVER=offscreen MULLION_TEST_PNG="${MULLION_TEST_PNG:-tests/caps/fixture.png}" ./out/caps; then :; else status=1; fi
 
 echo
 echo "files"
