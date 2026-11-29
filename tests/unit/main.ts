@@ -19,7 +19,7 @@ import { hitTest } from "../../runtime/events.js";
 import { layout, wrap, wrapStats } from "../../runtime/layout.js";
 import { init, quit } from "../../runtime/native.js";
 import { lineHeight, width as textWidth } from "../../runtime/fonts.js";
-import { loopTimeout } from "../../runtime/app.js";
+import { keyRepeats, loopTimeout } from "../../runtime/app.js";
 
 let passed = 0;
 let failed = 0;
@@ -605,14 +605,23 @@ function testGrownSizedBoxMeasuresAtItsWidth(): void {
 init();
 
 // ---- how long the loop may sleep: the idle floor, armed timers, a held key,
-// a pending redraw, an animation and an outstanding request each bound it
+// a pending redraw and an animation each bound it. Workers wake the loop
+// themselves, so an outstanding request no longer shortens the sleep.
 function testLoopTimeout(): void {
-  eq("idle sleeps the 250 ms floor", loopTimeout(-1, false, false, -1, false, false), 250);
-  eq("an armed timer bounds the sleep", loopTimeout(40, false, false, -1, false, false), 40);
-  eq("a held key polls at the repeat interval", loopTimeout(-1, true, false, -1, false, false), 16);
-  eq("a pending redraw does not sleep", loopTimeout(-1, false, true, -1, false, false), 0);
-  eq("an animation frame bounds the sleep", loopTimeout(-1, false, false, 30, false, false), 30);
-  eq("an outstanding request polls every 8 ms", loopTimeout(-1, false, false, -1, true, false), 8);
+  eq("idle sleeps the 250 ms floor", loopTimeout(-1, false, false, -1), 250);
+  eq("an armed timer bounds the sleep", loopTimeout(40, false, false, -1), 40);
+  eq("a held key polls at the repeat interval", loopTimeout(-1, true, false, -1), 16);
+  eq("a pending redraw does not sleep", loopTimeout(-1, false, true, -1), 0);
+  eq("an animation frame bounds the sleep", loopTimeout(-1, false, false, 30), 30);
+  // SDL repeats a held letter, not a held modifier: holding Shift, Ctrl, Alt
+  // or Super must leave the loop at its idle floor.
+  eq("a held letter repeats", keyRepeats(KEY_A) ? 1 : 0, 1);
+  const modifiers = [0x400000e0, 0x400000e1, 0x400000e2, 0x400000e3,
+                     0x400000e4, 0x400000e5, 0x400000e6, 0x400000e7];
+  for (let i = 0; i < modifiers.length; i++) {
+    eq("held modifier " + String(modifiers[i]!) + " sleeps the idle floor",
+       loopTimeout(-1, keyRepeats(modifiers[i]!), false, -1), 250);
+  }
 }
 
 testGrowExact();

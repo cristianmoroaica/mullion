@@ -83,6 +83,7 @@ static void *waker_main(void *arg) {
     bool prepared = false;
     if (g_wl) {
       if (p_prepare_read(g_wl) != 0) {
+        if (atomic_load(&g_stopping)) break;
         g_cb(g_ctx);
         continue;
       }

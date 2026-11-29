@@ -171,10 +171,26 @@ export function postJson(url: string, headers: string[], json: string,
   send(req, 0, done);
 }
 
-/** True while any request is outstanding. The loop uses this to cap how long it
- *  is willing to sleep, so a completing request is noticed promptly instead of
- *  waiting for the next unrelated event. */
+/** True while any request is outstanding, or a timed-out worker is still being
+ *  waited for. */
 export function busy(): boolean { return inflight.length > 0 || abandoned.length > 0; }
+
+/** Milliseconds until the earliest request deadline passes, or -1 if no
+ *  request has one. A finished request wakes the loop from its worker; a
+ *  deadline is the loop's own business, so it bounds the sleep like a timer. */
+export function nextDeadline(): number {
+  let soonest = -1;
+  const now = nowMs();
+  for (let i = 0; i < inflight.length; i++) {
+    const p = inflight[i]!;
+    if (p.timeoutMs <= 0) continue;
+    // tick() times a request out once strictly more than timeoutMs passed.
+    let left = Math.ceil(p.started + p.timeoutMs - now) + 1;
+    if (left < 0) left = 0;
+    if (soonest < 0 || left < soonest) soonest = left;
+  }
+  return soonest;
+}
 
 /** Called once per loop iteration. Completed requests fire their callbacks
  *  here, on the render thread. Returns true if any completed, which the loop

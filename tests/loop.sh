@@ -5,8 +5,9 @@
 # distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 # The loop runs inside scriptc's event loop: a child process, a request to a
 # listening server, a file watch and a setTimeout each arrive on time while
-# the window is open, each repaints, and closing the window ends the process
-# even with the server still listening.
+# the window is open, each repaints within 30 ms, a request made by Mullion's
+# own HTTP client wakes the loop when its worker has the answer, and closing
+# the window ends the process even with the server still listening.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,9 +36,21 @@ for ev in child http watch timeout; do
     "$([ -n "$late" ] && [ "$late" -le 50 ] && echo yes)" "yes"
 done
 
+# Mullion's request completes on a worker thread, which must wake the loop.
+late=$(echo "$out" | sed -n "s/^loop: mullion-http late=\(-\{0,1\}[0-9]*\)$/\1/p" | head -1)
+check "mullion-http arrives within 20 ms of the server's answer (late=${late:-never})" \
+  "$([ -n "$late" ] && [ "$late" -le 20 ] && echo yes)" "yes"
+
+# The frame that follows each event comes at most 30 ms after it.
+for ev in child http watch timeout mullion-http; do
+  lag=$(echo "$out" | sed -n "s/^loop: frame after $ev in \([0-9]*\)$/\1/p" | head -1)
+  check "a frame follows $ev within 30 ms (lag=${lag:-never})" \
+    "$([ -n "$lag" ] && [ "$lag" -le 30 ] && echo yes)" "yes"
+done
+
 # Each event line is followed by a frame before the next event (or the end).
 order=$(echo "$out" | awk '
-  /^loop: (child|http|watch|timeout) late=/ { if (pending) bad = 1; pending = 1; next }
+  /^loop: (child|http|watch|timeout|mullion-http) late=/ { if (pending) bad = 1; pending = 1; next }
   /^frame [0-9]+$/ { pending = 0; next }
   /^loop: done$/ { if (pending) bad = 1 }
   END { print (bad || pending) ? "missing" : "each" }')

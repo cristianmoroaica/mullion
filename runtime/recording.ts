@@ -21,6 +21,7 @@ import {
   recordPoll,
   recordStop
 } from "./native.js";
+import { kick } from "./sleep.js";
 
 export const RECORDING = 1;
 export const STOPPED = 2;
@@ -143,6 +144,9 @@ function remove(recorder: Recorder): void {
 export function start(path: string, device: number = -1): Recorder {
   const recorder = new Recorder(path, recordOpen(path, device));
   recorders.push(recorder);
+  // A refusal has no device to wake the loop; end the sleep, if start() was
+  // called from a node: callback, so onError is not held to the idle floor.
+  if (recorder.status === FAILED) kick();
   return recorder;
 }
 

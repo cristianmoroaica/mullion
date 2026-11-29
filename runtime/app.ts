@@ -40,7 +40,7 @@ import {
 } from "./events.js";
 import { closeAll, setScale } from "./fonts.js";
 import { begin, flushImageErrors, imageFrameDone, loopFrameDone, useImageWindow } from "./elements.js";
-import { tick as mediaTick, useMediaWindow } from "./media.js";
+import { count as mediaCount, tick as mediaTick, useMediaWindow } from "./media.js";
 import {
   invokeForTest as notificationInvokeForTest,
   tick as notificationsTick,
@@ -107,9 +107,9 @@ import {
 } from "./native.js";
 import { paint, takePaintedLoops } from "./paint.js";
 import { clearAll as clearTimers, nextDelay, tick as timerTick } from "./timers.js";
-import { busy as httpBusy, tick as httpTick } from "./http.js";
+import { busy as httpBusy, nextDeadline as httpDeadline, tick as httpTick } from "./http.js";
 import { busy as wsBusy, closeAll as wsCloseAll, tick as wsTick } from "./ws.js";
-import { kick, sleep, startWaking, stopWaking } from "./sleep.js";
+import { kick, sleep, sleepFor, startWaking, stopWaking } from "./sleep.js";
 import {
   dropBegin,
   dropComplete,
@@ -191,6 +191,8 @@ export function openWindow(cfg: Config, render: (t: Tree) => number): Win {
   wins.push(w);
   // A new window comes up focused; a chooser opened from it is modal for it.
   setFrontWindow(w.handle);
+  // Opened from a node: callback, it is drawn now, not at the idle floor.
+  kick();
   return w;
 }
 
@@ -200,6 +202,8 @@ export function closeWindow(w: Win): void {
   if (!w.open) return;
   w.open = false;
   windowDestroy(w.handle);
+  // The loop ends with the last window; it must notice now.
+  kick();
 }
 
 /** Hide without destroying. Timers, sockets and tray callbacks remain live. */
@@ -208,6 +212,7 @@ export function hideWindow(w: Win): void {
   windowHide(w.handle);
   w.visible = false;
   focusChanged(w, false);
+  kick();
 }
 
 /** Show a previously hidden window and redraw its current application state. */
@@ -217,6 +222,7 @@ export function showWindow(w: Win): void {
   w.visible = true;
   w.needsRedraw = true;
   setFrontWindow(w.handle);
+  kick();
 }
 
 export function windowVisible(w: Win): boolean { return w.open && w.visible; }
@@ -272,6 +278,7 @@ function focusChanged(w: Win, focused: boolean): void {
   if (w.focused === focused) return;
   w.focused = focused;
   w.needsRedraw = true;
+  kick();
   // A listener may unsubscribe itself, so dispatch over a stable snapshot.
   const listeners = focusListeners.slice(0, focusListeners.length);
   for (let i = 0; i < listeners.length; i++) listeners[i]!(w, focused);
@@ -644,18 +651,26 @@ function drivePointY(t: Tree, arg: string): number {
  *  repeats while it pumps, repeats smoothly. */
 export const KEY_REPEAT_POLL_MS = 16;
 
-/** How long the loop may sleep. `armed` is the next timer's delay (<0: none),
- *  `animLeftMs` the time until an animated picture's next frame (<0: none).
- *  With nothing armed this is the 250 ms liveness floor and the process is
- *  genuinely idle. */
+/** Whether SDL repeats this key while it is held, so the loop must wake at
+ *  the repeat interval. A lone modifier (Shift, Ctrl, Alt, Super, AltGr)
+ *  produces no repeats a handler acts on, and holding one, as a user does
+ *  while reading or before a shortcut, must not keep the loop awake. */
+export function keyRepeats(key: number): boolean {
+  if (key >= 0x400000e0 && key <= 0x400000e7) return false;   // SDLK_LCTRL..SDLK_RGUI
+  if (key === 0x40000101) return false;                        // SDLK_MODE (AltGr)
+  return true;
+}
+
+/** How long the loop may sleep. `armed` is the next timer's (or request
+ *  deadline's) delay (<0: none), `animLeftMs` the time until an animated
+ *  picture's next frame (<0: none). Native workers (requests, sockets,
+ *  recording) wake the sleep themselves when they have news, so they do not
+ *  bound it. With nothing armed this is the 250 ms liveness floor and the
+ *  process is genuinely idle. */
 export function loopTimeout(armed: number, keyHeld: boolean, needsRedraw: boolean,
-                            animLeftMs: number, httpBusy: boolean, recordingBusy: boolean): number {
+                            animLeftMs: number): number {
   let timeout = armed < 0 ? 250 : (armed > 250 ? 250 : armed);
-  // A request completing on the worker thread does not wake the sleep yet.
-  // While one is outstanding the loop polls often enough that a response
-  // feels immediate; when none is, the idle-cost property is untouched.
-  if (httpBusy && timeout > 8) timeout = 8;
-  if (recordingBusy && timeout > 50) timeout = 50;
+  // SDL generates key repeats only while it pumps, and a repeat is no wake.
   if (keyHeld && timeout > KEY_REPEAT_POLL_MS) timeout = KEY_REPEAT_POLL_MS;
   // A frame that asked for another (a picture that failed, a list that moved
   // after it was built) gets it now, not at the next wake.
@@ -663,6 +678,13 @@ export function loopTimeout(armed: number, keyHeld: boolean, needsRedraw: boolea
   // An animated picture on screen wakes the loop for its next frame.
   if (animLeftMs >= 0 && animLeftMs < timeout) timeout = animLeftMs;
   return timeout;
+}
+
+/** The earlier of two delays, where <0 means none. */
+function soonest(a: number, b: number): number {
+  if (a < 0) return b;
+  if (b < 0) return a;
+  return a < b ? a : b;
 }
 
 export async function runLoop(): Promise<void> {
@@ -716,7 +738,7 @@ export async function runLoop(): Promise<void> {
     // so a scripted drop takes exactly the path a compositor's drop takes.
     const handleEvent = (type: number, a: number, b: number, c: number, dd: number, sTxt: string): void => {
       if (type === EV_QUIT) { out.quit = true; return; }
-      if (type === EV_KEY_DOWN) keyHeld = true;
+      if (type === EV_KEY_DOWN) { if (keyRepeats(b)) keyHeld = true; }
       else if (type === EV_KEY_UP || type === EV_FOCUS_OUT) keyHeld = false;
       // Chooser answers name a request, not a window.
       if (type === EV_PICK_FILE) { pickFile(a, b, sTxt); return; }
@@ -844,13 +866,18 @@ export async function runLoop(): Promise<void> {
         // test waits for one, and without this the loop is never reached and
         // the response never lands.
         // It sleeps in scriptc's loop, so node: callbacks run during it too.
+        // The waker is not armed here (see sleepFor), so neither a worker's
+        // wake nor a player's news ends this sleep; while one has work out,
+        // the wait polls instead. A player opening takes several such steps
+        // in a row, each a round trip to mpv. Scripted runs only.
         const until = nowMs() + parseFloat(arg);
         while (nowMs() < until) {
           let step = until - nowMs();
-          const bound = loopTimeout(nextDelay(), false, false, -1,
-                                    httpBusy() || wsBusy(), recordingBusy());
+          let bound = loopTimeout(soonest(nextDelay(), httpDeadline()), false, false, -1);
+          if ((httpBusy() || wsBusy() || mediaCount() > 0) && bound > 8) bound = 8;
+          if (recordingBusy() && bound > 50) bound = 50;
           if (bound < step) step = bound;
-          await sleep(step);
+          await sleepFor(step);
           if (timerTick()) active.needsRedraw = true;
           if (httpTick()) active.needsRedraw = true;
           if (wsTick()) active.needsRedraw = true;
@@ -932,8 +959,7 @@ export async function runLoop(): Promise<void> {
         if (animLeft < 0 || left < animLeft) animLeft = left;
       }
     }
-    const timeout = loopTimeout(nextDelay(), keyHeld, needsRedraw, animLeft,
-                                httpBusy() || wsBusy(), recordingBusy());
+    const timeout = loopTimeout(soonest(nextDelay(), httpDeadline()), keyHeld, needsRedraw, animLeft);
 
     turnEventsMs = 0;
     const waitStarted = ticks();
@@ -965,8 +991,9 @@ export async function runLoop(): Promise<void> {
     // here keeps the picture and the app's idea of the clock in the same frame.
     const mediaStarted = ticks();
     if (mediaTick()) invalidateAll();
-    // Recording is drained on this same thread. While active it shortens the
-    // sleep above; an idle app still keeps the normal 250 ms liveness floor.
+    // Recording is drained on this same thread. While active its audio
+    // deliveries wake the sleep above (every 50 ms at most); an idle app keeps
+    // the normal 250 ms liveness floor.
     const otherStarted = ticks();
     if (recordingTick()) invalidateAll();
     // The portal's ActionInvoked signal is pulled without blocking and

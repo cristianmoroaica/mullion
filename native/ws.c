@@ -264,15 +264,17 @@ static int flush_outgoing(MuWs *s) {
   }
 }
 
+// Wakes the loop's sleep (wake.c): the socket opened, a message is queued, one
+// was dropped, or the connection ended.
+void mu_wake(void);
+
 static int fail(MuWs *s, int code) {
   mu_stream_close(&s->st);
   SDL_SetAtomicInt(&s->state, code);
   return 0;
 }
 
-static int worker(void *data) {
-  MuWs *s = (MuWs *)data;
-
+static int worker_run(MuWs *s) {
   int rc = mu_stream_connect(&s->st, s->host, s->port, s->tls);
   if (rc != 0) { SDL_SetAtomicInt(&s->state, rc); return 0; }
 
@@ -318,6 +320,7 @@ static int worker(void *data) {
   rd.have -= head_len;
 
   SDL_SetAtomicInt(&s->state, MU_WS_OPEN);
+  mu_wake();
 
   // Frame loop. The socket gets a short timeout so outgoing messages queued by
   // the UI thread go out promptly even while nothing is arriving.
@@ -361,6 +364,7 @@ static int worker(void *data) {
       int ok = skip_exact(&rd, len);
       SDL_free(msg); msg = NULL; msg_len = 0; msg_cap = 0;
       SDL_SetAtomicInt(&s->dropped, SDL_GetAtomicInt(&s->dropped) + 1);
+      mu_wake();
       if (!ok) break;
       if (!fin) skipping = 1;
       continue;
@@ -414,6 +418,7 @@ static int worker(void *data) {
         queue_push(&s->in_head, &s->in_tail, msg, msg_len);
         s->in_count++;
         SDL_UnlockMutex(s->lock);
+        mu_wake();
       } else {
         SDL_free(msg);
       }
@@ -427,6 +432,13 @@ static int worker(void *data) {
   int st = SDL_GetAtomicInt(&s->state);
   if (st >= 0) SDL_SetAtomicInt(&s->state, MU_WS_CLOSED);
   return 0;
+}
+
+// Every way out sets a final state (closed, or the error), then wakes the loop.
+static int worker(void *data) {
+  int rc = worker_run((MuWs *)data);
+  mu_wake();
+  return rc;
 }
 
 // -------------------------------------------------------------------- API

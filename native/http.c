@@ -26,6 +26,9 @@
 
 #define MU_MAX_HTTP 32
 
+// Wakes the loop's sleep (wake.c), so a finished request is handled at once.
+void mu_wake(void);
+
 typedef struct {
   SDL_Thread *th;
   char  method[12];
@@ -98,9 +101,7 @@ static int write_chunked(MuStream *st, FILE *f, char *carry, size_t carry_len) {
   }
 }
 
-static int worker(void *data) {
-  MuHttp *r = (MuHttp *)data;
-
+static int worker_run(MuHttp *r) {
   MuStream st;
   int rc = mu_stream_connect(&st, r->host, r->port, r->tls);
   if (rc != 0) { SDL_SetAtomicInt(&r->status, rc); return 0; }
@@ -178,6 +179,14 @@ static int worker(void *data) {
   mu_stream_close(&st);
   SDL_SetAtomicInt(&r->status, rc != 0 ? rc : status);
   return 0;
+}
+
+// Every way out of a request sets its status, and then the loop is woken to
+// deliver it; nothing polls for it.
+static int worker(void *data) {
+  int rc = worker_run((MuHttp *)data);
+  mu_wake();
+  return rc;
 }
 
 /** Start a request. Returns a handle, or a negative error if it could not even

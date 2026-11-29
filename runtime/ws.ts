@@ -12,7 +12,7 @@
 // over wss the certificate is verified and a failure of trust is its own code.
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { nowMs, wsClose, wsDropped, wsOpen, wsPending, wsSend, wsState, wsTake } from "./native.js";
+import { nowMs, wake, wsClose, wsDropped, wsOpen, wsPending, wsSend, wsState, wsTake } from "./native.js";
 import { quietMark, spokeSince } from "./quiet.js";
 
 export const WS_CONNECTING = 0;
@@ -95,13 +95,12 @@ export function close(handle: number): void {
   }
 }
 
-/** True while any socket is live, so the loop keeps its sleep short enough to
- *  notice an arriving message. */
 /** How many messages this socket has refused for exceeding the size ceiling.
  *  A subscription whose reply was dropped never completes, so a caller that has
  *  been waiting can check this and say so instead of showing a spinner. */
 export function dropped(handle: number): number { return wsDropped(handle); }
 
+/** True while any socket is live. */
 export function busy(): boolean { return socks.length > 0; }
 
 /** Drain every socket. Returns true if anything happened, which the loop treats
@@ -139,6 +138,9 @@ export function tick(): boolean {
         if (spokeSince(mark)) did = true;
       }
     }
+    // The worker woke the loop once for messages this tick left queued; wake
+    // it again, so the rest arrive on the next turn rather than the next event.
+    if (budget === 0 && wsPending(s.handle) > 0) wake();
   }
   return did;
 }

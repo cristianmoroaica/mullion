@@ -49,14 +49,22 @@ export function kick(): void { settle(); }
 
 /** Resolve after `ms`, or earlier on a wake or a `kick`. `ms <= 0` yields one
  *  turn of scriptc's loop. */
-export function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> { return sleepArmed(ms, true); }
+
+/** `sleep` without arming the waker: only the timeout or a `kick` (or a wake
+ *  armed earlier) ends it. For a scripted wait, which must not return each
+ *  time the display has input queued: the script, not SDL, drives it, and on
+ *  a real display with input waiting every arm would fire at once. */
+export function sleepFor(ms: number): Promise<void> { return sleepArmed(ms, false); }
+
+function sleepArmed(ms: number, arm: boolean): Promise<void> {
   settle();
   return new Promise<void>((resolve) => {
     if (ms <= 0) {
       setImmediate(() => { resolve(); });
       return;
     }
-    wakerArm();
+    if (arm) wakerArm();
     const timer = setTimeout(() => {
       pending = null;
       resolve();

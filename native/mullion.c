@@ -17,6 +17,8 @@
 #include <SDL3/SDL.h>
 // Pushes an event and wakes the main thread's sleep (native/wake.c).
 bool mu_push_event(SDL_Event *e);
+// Wakes the main thread's sleep without an event (native/wake.c).
+void mu_wake(void);
 #include <SDL3/SDL_opengl.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <locale.h>
@@ -2885,8 +2887,41 @@ typedef struct {
   uint64_t         bytes;
   uint64_t         test_frames;
   Uint64           test_started;
+  SDL_AtomicInt    woke_at;      // SDL_GetTicks() of the last wake, audio thread only
+  SDL_TimerID      test_timer;
   char             path[1024];
 } MuRecord;
+
+// The loop drains a recorder when it wakes, and it wakes when the audio thread
+// has put captured data in the stream: at most once per MU_RECORD_WAKE_MS, the
+// cadence level reports run at, so a 10 ms device period does not turn into
+// 100 turns a second. The stream buffers what arrives in between.
+#define MU_RECORD_WAKE_MS 50
+
+static void SDLCALL record_put(void *userdata, SDL_AudioStream *stream,
+                               int additional, int total) {
+  (void)stream; (void)additional; (void)total;
+  MuRecord *r = (MuRecord *)userdata;
+  // Unsigned, so the 32-bit difference stays right when the ticks wrap.
+  Uint32 now = (Uint32)SDL_GetTicks();
+  if (now - (Uint32)SDL_GetAtomicInt(&r->woke_at) >= MU_RECORD_WAKE_MS) {
+    SDL_SetAtomicInt(&r->woke_at, (int)now);
+    mu_wake();
+  }
+}
+
+// The test microphone has no audio thread: its samples are made from the clock
+// when the recorder is polled. A timer stands in for the device's deliveries.
+static Uint32 SDLCALL record_test_tick(void *userdata, SDL_TimerID id, Uint32 interval) {
+  (void)userdata; (void)id;
+  mu_wake();
+  return interval;
+}
+
+// Stop waking the loop for this recorder: its device is paused or gone.
+static void record_quiet(MuRecord *r) {
+  if (r->test_timer) { SDL_RemoveTimer(r->test_timer); r->test_timer = 0; }
+}
 
 static MuRecord g_record[MU_MAX_RECORD];
 static SDL_AudioDeviceID *g_record_devices;
@@ -3032,10 +3067,13 @@ int mu_record_open(const uint8_t *path, size_t len, int device) {
   r->test_frames = 0; r->test_started = SDL_GetTicksNS();
   SDL_strlcpy(r->path, out, sizeof(r->path));
   r->gen = (r->gen + 1) & 0x7ffff; r->used = 1;
+  SDL_SetAtomicInt(&r->woke_at, 0);
+  if (stream) SDL_SetAudioStreamPutCallback(stream, record_put, r);
   if (stream && !SDL_ResumeAudioStreamDevice(stream)) {
     SDL_DestroyAudioStream(stream); fclose(file); unlink(out); r->used = 0;
     return MU_ERR_PLATFORM;
   }
+  if (!stream) r->test_timer = SDL_AddTimer(MU_RECORD_WAKE_MS, record_test_tick, NULL);
   return mu_pack(slot, r->gen);
 }
 
@@ -3071,6 +3109,7 @@ int mu_record_level_x1000(int record) {
 }
 
 static void record_clear(MuRecord *r) {
+  record_quiet(r);
   r->stream = NULL; r->file = NULL; r->used = 0; r->finalized = 0;
   r->bytes = 0; r->level = 0; r->test_frames = 0; r->test_started = 0;
   r->path[0] = '\0';
@@ -3098,6 +3137,7 @@ int mu_record_stop(int record) {
   if (!r) return MU_ERR_HANDLE;
   if (r->finalized) return MU_ERR_ARG;
   if (r->stream) SDL_PauseAudioStreamDevice(r->stream);
+  record_quiet(r);
   int rc = mu_record_poll(record);
   if (rc < 0) { record_release(r, 0); return rc; }
   if (r->stream) SDL_DestroyAudioStream(r->stream);
