@@ -31,6 +31,7 @@ node compiler/dist/cli.js build apps/glass/main.tsx -o out/glass
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/net/main.ts --ffi runtime/ffi.json -o out/net >/dev/null
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/files/main.ts --ffi runtime/ffi.json -o out/files >/dev/null
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/images/main.ts --ffi runtime/ffi.json -o out/images >/dev/null
+"$RUN_SCRIPTC" "$SCRIPTC" build tests/format/main.ts -o out/format >/dev/null
 node compiler/dist/cli.js build apps/t3/main.tsx -o out/t3
 node compiler/dist/cli.js build apps/attach/main.tsx -o out/attach
 node compiler/dist/cli.js build tests/emoji/main.tsx -o out/emoji
@@ -60,4 +61,4 @@ node compiler/dist/cli.js build apps/player/main.tsx -o out/player
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 
-ls -la out/tasks out/showcase out/demo out/unit out/wake out/caps out/net out/ws out/files out/images out/attach out/emoji out/focus out/placeholder out/submit out/textarea out/follow out/heap out/popover out/richtext out/paste out/quiet out/anchor out/reclip out/rounded out/loop out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player
+ls -la out/tasks out/showcase out/demo out/unit out/wake out/caps out/net out/ws out/files out/images out/format out/attach out/emoji out/focus out/placeholder out/submit out/textarea out/follow out/heap out/popover out/richtext out/paste out/quiet out/anchor out/reclip out/rounded out/loop out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player
