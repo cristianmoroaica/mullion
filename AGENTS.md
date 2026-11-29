@@ -75,7 +75,7 @@ stand-ins (`MULLION_DIALOG_TEST=1` and friends; see the README's
 - `./scripts/build.sh` builds everything into `out/`; `./tests/run.sh` runs the
   suite. Builds and tests take a lock, so concurrent runs queue rather than
   clobber each other.
-- The build uses scriptc 0.4.17 from `node_modules` (see
+- The build uses scriptc from `node_modules` (see
   [Toolchain](README.md#toolchain)); `tests/toolchain.sh` fails on a scriptc
   that drops FFI calls in initializer position. Do not work around that with
   `| 0` tricks.

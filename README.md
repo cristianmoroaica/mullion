@@ -15,7 +15,7 @@ toolkit lays out native windows in rows and columns of panes.
 
 > **Status: alpha (0.1.0-alpha.1).** Linux only (Wayland and X11 through SDL3).
 > The API will change. Licensed under [MPL-2.0](#license). It compiles through
-> [scriptc](https://github.com/vercel-labs/scriptc) 0.4.17; see
+> [scriptc](https://github.com/vercel-labs/scriptc); see
 > [Toolchain](#toolchain).
 
 ```tsx
@@ -187,16 +187,16 @@ The test suite also uses `ffmpeg`, the `openssl` CLI and `python3`.
 ### Toolchain
 
 Mullion compiles through [scriptc](https://github.com/vercel-labs/scriptc), a
-TypeScript-to-native compiler. `npm install` puts scriptc 0.4.17, a native
+TypeScript-to-native compiler. `npm install` puts scriptc, a native
 executable, at `node_modules/.bin/scriptc`, and the build uses it from there.
 `MULLION_SCRIPTC` points the build at another one: an executable, or a
 `bootstrap.js` from a scriptc source checkout, which runs under node.
 
-scriptc 0.0.35 dropped an FFI call whose result directly initialises a binding
-(`const t = muTicks();`): the build exited 0 and the binary threw
-`ReferenceError` at runtime. 0.4.17 does not. `tests/toolchain.sh` fails
-loudly if the scriptc in use has this defect, so you can check any scriptc
-build against it. There are no `| 0` workarounds anywhere in this repository.
+Older scriptc releases dropped an FFI call whose result directly initialises a
+binding (`const t = muTicks();`): the build exited 0 and the binary threw
+`ReferenceError` at runtime. `tests/toolchain.sh` fails loudly if the scriptc
+in use has this defect, so you can check any scriptc build against it. There
+are no `| 0` workarounds anywhere in this repository.
 
 scriptc compiles only ES modules, and takes the module kind from the nearest
 `package.json`. The compiler marks its generated `.mullion/` folder as a
