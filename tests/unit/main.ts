@@ -19,6 +19,7 @@ import { hitTest } from "../../runtime/events.js";
 import { layout, wrap, wrapStats } from "../../runtime/layout.js";
 import { init, quit } from "../../runtime/native.js";
 import { lineHeight, width as textWidth } from "../../runtime/fonts.js";
+import { loopTimeout } from "../../runtime/app.js";
 
 let passed = 0;
 let failed = 0;
@@ -602,6 +603,18 @@ function testGrownSizedBoxMeasuresAtItsWidth(): void {
 }
 
 init();
+
+// ---- how long the loop may sleep: the idle floor, armed timers, a held key,
+// a pending redraw, an animation and an outstanding request each bound it
+function testLoopTimeout(): void {
+  eq("idle sleeps the 250 ms floor", loopTimeout(-1, false, false, -1, false, false), 250);
+  eq("an armed timer bounds the sleep", loopTimeout(40, false, false, -1, false, false), 40);
+  eq("a held key polls at the repeat interval", loopTimeout(-1, true, false, -1, false, false), 16);
+  eq("a pending redraw does not sleep", loopTimeout(-1, false, true, -1, false, false), 0);
+  eq("an animation frame bounds the sleep", loopTimeout(-1, false, false, 30, false, false), 30);
+  eq("an outstanding request polls every 8 ms", loopTimeout(-1, false, false, -1, true, false), 8);
+}
+
 testGrowExact();
 
 // ---- wrapped lines are carried across frames, but only when they still apply.
@@ -805,6 +818,7 @@ testImageIntrinsicSize();
 testSelectionReplace();
 testCaretMovement();
 testCaretClampedToValue();
+testLoopTimeout();
 quit();
 
 console.log("unit: " + String(passed) + " passed, " + String(failed) + " failed");

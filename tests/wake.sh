@@ -23,16 +23,22 @@ check() {
   fi
 }
 
-out=$(SDL_VIDEODRIVER=offscreen timeout 5 ./out/wake 2>/dev/null)
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+out=$(SDL_VIDEODRIVER=offscreen timeout -k 2 5 ./out/wake 2>"$err")
 code=$?
 ms=$(echo "$out" | sed -n 's/^wake: delivered after \([0-9]*\)$/\1/p')
 check "offscreen: the waker watches only its eventfd" "$(echo "$out" | grep -x 'wake: mode 0')" "wake: mode 0"
-check "wake() is delivered within 40 ms of arming (took ${ms:-none})" \
-  "$([ -n "$ms" ] && [ "$ms" -le 40 ] && echo yes)" "yes"
+# wake() is called 20 ms after arming: earlier than 15 ms means the armed
+# waker fired on its own, later than 40 means the delivery was slow.
+check "wake() is delivered 15-40 ms after arming, by the wake (took ${ms:-none})" \
+  "$([ -n "$ms" ] && [ "$ms" -ge 15 ] && [ "$ms" -le 40 ] && echo yes)" "yes"
 check "an armed waker with nothing to report stays quiet for 100 ms" \
   "$(echo "$out" | grep -x 'wake: no spurious delivery')" "wake: no spurious delivery"
 check "stopped and released, the process ends by itself within 5 s (exit $code)" \
   "$(echo "$out" | grep -x 'wake: stopped')|$code" "wake: stopped|0"
+
+check "nothing on stderr" "$(cat "$err")" ""
 
 echo "wake: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

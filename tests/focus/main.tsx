@@ -63,4 +63,4 @@ second = openWindow(cfg2, renderSecond);
 console.log("initial main=" + String(windowFocused(main)) +
             " second=" + String(windowFocused(second)) +
             " any=" + String(isFocused()));
-runLoop();
+void runLoop();

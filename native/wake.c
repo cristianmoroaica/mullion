@@ -105,19 +105,26 @@ static int display_fd(void) {
 // window yet), <0 on failure. A second call while running returns the mode.
 int mu_waker_start(mu_wake_cb cb, void *ctx) {
   if (g_running) return g_mode;
-  int efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (efd < 0) return -1;
+  // The eventfd lives as long as the process and is reused by a later start.
+  // Closing it would race mu_wake on another thread: having loaded the fd, it
+  // could write into whatever file reused that number.
+  int efd = atomic_load(&g_efd);
+  if (efd < 0) {
+    efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (efd < 0) return -1;
+    atomic_store(&g_efd, efd);
+  } else {
+    // Drop what the last stop and any wake since then wrote, so the new
+    // thread does not fire at once.
+    uint64_t v;
+    (void)!read(efd, &v, sizeof v);
+  }
   g_cb = cb;
   g_ctx = ctx;
   g_disp = display_fd();
   g_armed = false;
   atomic_store(&g_stopping, false);
-  atomic_store(&g_efd, efd);
-  if (pthread_create(&g_thread, NULL, waker_main, NULL) != 0) {
-    atomic_store(&g_efd, -1);
-    close(efd);
-    return -2;
-  }
+  if (pthread_create(&g_thread, NULL, waker_main, NULL) != 0) return -2;
   g_running = true;
   g_mode = g_disp >= 0 ? 1 : 0;
   return g_mode;
@@ -145,8 +152,7 @@ int mu_waker_stop(void) {
   pthread_mutex_unlock(&g_m);
   mu_wake();
   pthread_join(g_thread, NULL);
-  int efd = atomic_exchange(&g_efd, -1);
-  close(efd);
+  // The eventfd stays open; see mu_waker_start.
   g_disp = -1;
   g_running = false;
   return 0;

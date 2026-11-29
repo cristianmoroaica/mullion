@@ -5,10 +5,16 @@
 
 // The application loop.
 //
-// The loop blocks in `waitEvents` when nothing is happening, so an idle window
-// costs no CPU and no wakeups. That is deliberate: a native binary that spins a
-// 60 Hz render loop over a static screen would give up most of the efficiency
-// this project exists to demonstrate.
+// The loop sleeps when nothing is happening, so an idle window costs no CPU and
+// no wakeups. That is deliberate: a native binary that spins a 60 Hz render
+// loop over a static screen would give up most of the efficiency this project
+// exists to demonstrate.
+//
+// It sleeps inside scriptc's event loop (`sleep` in sleep.ts), so node:
+// callbacks (child processes, servers, file watches, setTimeout) run while a
+// window is open. `run()` therefore returns before the first frame: code after
+// it at top level runs first. When the last window closes, the process exits,
+// even if a server is still listening.
 
 import { Color, Node, TAG_SCROLL, Tree, rgb } from "./dom.js";
 import {
@@ -55,6 +61,7 @@ import {
   EV_FOCUS_IN,
   EV_FOCUS_OUT,
   EV_KEY_DOWN,
+  EV_KEY_UP,
   EV_MOUSE_DOWN,
   EV_MOUSE_LEAVE,
   EV_MOUSE_MOVE,
@@ -85,7 +92,6 @@ import {
   ticks,
   nowMs,
   imageAnimDue,
-  waitEvents,
   windowCreate,
   windowDestroy,
   windowHeight,
@@ -103,6 +109,7 @@ import { paint, takePaintedLoops } from "./paint.js";
 import { clearAll as clearTimers, nextDelay, tick as timerTick } from "./timers.js";
 import { busy as httpBusy, tick as httpTick } from "./http.js";
 import { busy as wsBusy, closeAll as wsCloseAll, tick as wsTick } from "./ws.js";
+import { kick, sleep, startWaking, stopWaking } from "./sleep.js";
 import {
   dropBegin,
   dropComplete,
@@ -286,6 +293,7 @@ function winOf(handle: number): Win | null {
 
 /** Repaint every window on the next turn. */
 export function invalidateAll(): void {
+  kick();
   for (let i = 0; i < wins.length; i++) wins[i]!.needsRedraw = true;
 }
 
@@ -473,7 +481,7 @@ export function run(cfg: Config, render: (t: Tree) => number,
   const first = openWindow(cfg, render);
   setScale(windowScale(first.handle));
   if (ready !== undefined) ready(first);
-  runLoop();
+  void runLoop();
 }
 
 /** Render and lay out one window's tree, replacing the one it had. Returns the
@@ -632,7 +640,38 @@ function drivePointY(t: Tree, arg: string): number {
   return Math.floor(node.y + node.h / 2 - scrolled);
 }
 
-export function runLoop(): void {
+/** How often the loop wakes while a key is held, so SDL, which generates key
+ *  repeats while it pumps, repeats smoothly. */
+export const KEY_REPEAT_POLL_MS = 16;
+
+/** How long the loop may sleep. `armed` is the next timer's delay (<0: none),
+ *  `animLeftMs` the time until an animated picture's next frame (<0: none).
+ *  With nothing armed this is the 250 ms liveness floor and the process is
+ *  genuinely idle. */
+export function loopTimeout(armed: number, keyHeld: boolean, needsRedraw: boolean,
+                            animLeftMs: number, httpBusy: boolean, recordingBusy: boolean): number {
+  let timeout = armed < 0 ? 250 : (armed > 250 ? 250 : armed);
+  // A request completing on the worker thread does not wake the sleep yet.
+  // While one is outstanding the loop polls often enough that a response
+  // feels immediate; when none is, the idle-cost property is untouched.
+  if (httpBusy && timeout > 8) timeout = 8;
+  if (recordingBusy && timeout > 50) timeout = 50;
+  if (keyHeld && timeout > KEY_REPEAT_POLL_MS) timeout = KEY_REPEAT_POLL_MS;
+  // A frame that asked for another (a picture that failed, a list that moved
+  // after it was built) gets it now, not at the next wake.
+  if (needsRedraw) timeout = 0;
+  // An animated picture on screen wakes the loop for its next frame.
+  if (animLeftMs >= 0 && animLeftMs < timeout) timeout = animLeftMs;
+  return timeout;
+}
+
+export async function runLoop(): Promise<void> {
+  // After the first window exists: the waker finds the display connection
+  // through it. Anything pushed before this signalled nothing, which the first
+  // turn's pump picks up before the loop first sleeps. Mode 1 watches the
+  // display connection; 0 (offscreen, or no display fd) only Mullion's wakes.
+  const wakeMode = startWaking();
+  if (frameLog) console.log("mullion waker mode=" + String(wakeMode));
   const capturePath = process.env["MULLION_CAPTURE"];
   const exitAfterRaw = process.env["MULLION_EXIT_AFTER"];
   const exitAfter = exitAfterRaw === undefined ? 0 : parseInt(exitAfterRaw, 10);
@@ -654,6 +693,8 @@ export function runLoop(): void {
 
   const io = input;
   let running = true;
+  // A key is down with no key-up yet: SDL repeats it while it pumps.
+  let keyHeld = false;
 
   while (running) {
     const capturingNow = exitAfter > 0 && stats.frames + 1 >= exitAfter &&
@@ -675,6 +716,8 @@ export function runLoop(): void {
     // so a scripted drop takes exactly the path a compositor's drop takes.
     const handleEvent = (type: number, a: number, b: number, c: number, dd: number, sTxt: string): void => {
       if (type === EV_QUIT) { out.quit = true; return; }
+      if (type === EV_KEY_DOWN) keyHeld = true;
+      else if (type === EV_KEY_UP || type === EV_FOCUS_OUT) keyHeld = false;
       // Chooser answers name a request, not a window.
       if (type === EV_PICK_FILE) { pickFile(a, b, sTxt); return; }
       if (type === EV_PICK_DONE) { pickDone(a, b, c, sTxt); out.redraw = true; return; }
@@ -800,8 +843,14 @@ export function runLoop(): void {
         // Requests have to be pumped here too: a scripted wait is exactly how a
         // test waits for one, and without this the loop is never reached and
         // the response never lands.
+        // It sleeps in scriptc's loop, so node: callbacks run during it too.
         const until = nowMs() + parseFloat(arg);
         while (nowMs() < until) {
+          let step = until - nowMs();
+          const bound = loopTimeout(nextDelay(), false, false, -1,
+                                    httpBusy() || wsBusy(), recordingBusy());
+          if (bound < step) step = bound;
+          await sleep(step);
           if (timerTick()) active.needsRedraw = true;
           if (httpTick()) active.needsRedraw = true;
           if (wsTick()) active.needsRedraw = true;
@@ -872,32 +921,24 @@ export function runLoop(): void {
       continue;
     }
 
-    // How long the loop may sleep. With no timers armed this is the 250 ms
-    // liveness floor and the process is genuinely idle; with an animation
-    // running it is however long remains until the next frame is due.
-    const armed = nextDelay();
-    let timeout = armed < 0 ? 250 : (armed > 250 ? 250 : armed);
-    // A request completing on the worker thread is not an SDL event, so it
-    // cannot wake the sleep. While one is outstanding the loop polls often
-    // enough that a response feels immediate; when none is, the idle-cost
-    // property is untouched.
-    if ((httpBusy() || wsBusy()) && timeout > 8) timeout = 8;
-    if (recordingBusy() && timeout > 50) timeout = 50;
-    // A frame that asked for another (a picture that failed, a list that
-    // moved after it was built) gets it now, not at the next wake.
-    // An animated picture on screen wakes the loop for its next frame.
+    let needsRedraw = false;
+    let animLeft = -1;
     for (let i = 0; i < wins.length; i++) {
       const other = wins[i]!;
-      if (other.open && other.visible && other.needsRedraw) timeout = 0;
+      if (other.open && other.visible && other.needsRedraw) needsRedraw = true;
       if (other.open && other.visible && other.animAt > 0) {
-        const left = other.animAt - nowMs();
-        if (left < timeout) timeout = left > 0 ? left : 0;
+        let left = other.animAt - nowMs();
+        if (left < 0) left = 0;
+        if (animLeft < 0 || left < animLeft) animLeft = left;
       }
     }
+    const timeout = loopTimeout(nextDelay(), keyHeld, needsRedraw, animLeft,
+                                httpBusy() || wsBusy(), recordingBusy());
 
     turnEventsMs = 0;
     const waitStarted = ticks();
-    waitEvents(timeout, handle);
+    await sleep(timeout);
+    pumpEvents(handle);
     const waitMs = ticks() - waitStarted;
     const eventsMs = turnEventsMs;
     for (let i = 0; i < wins.length; i++) {
@@ -978,6 +1019,10 @@ export function runLoop(): void {
   trayDisposeAll();
   for (let i = 0; i < wins.length; i++) if (wins[i]!.open) closeWindow(wins[i]!);
   quit();
+  // The app is its UI: with the UI gone the process ends, even with a server
+  // listening or a watch open. process.exit runs 'exit' listeners first.
+  stopWaking();
+  process.exit(0);
 }
 
 /** Exposed so an app can report its own footprint; the benchmark reads it too. */

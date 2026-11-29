@@ -27,6 +27,10 @@ echo "wake"
 ./tests/wake.sh || status=1
 
 echo
+echo "loop"
+./tests/loop.sh || status=1
+
+echo
 echo "capabilities"
 if SDL_VIDEODRIVER=offscreen MULLION_TEST_PNG="${MULLION_TEST_PNG:-tests/caps/fixture.png}" ./out/caps; then :; else status=1; fi
 

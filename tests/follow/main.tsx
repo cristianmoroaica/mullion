@@ -46,4 +46,4 @@ cfg.width = 200;
 cfg.height = 200;
 const w = openWindow(cfg, render);
 setScale(windowScale(w.handle));
-runLoop();
+void runLoop();
