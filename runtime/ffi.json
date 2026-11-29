@@ -1,5 +1,5 @@
 {
-  "ffi_format": 3,
+  "ffi_format": 5,
   "functions": [
     {
       "name": "muInit",
@@ -330,6 +330,62 @@
         }
       ],
       "returns": "i32"
+    },
+    {
+      "name": "muWakerStart",
+      "symbol": "mu_waker_start",
+      "params": [
+        {
+          "callback": {
+            "id": "wake",
+            "params": [
+              {
+                "context": "wake"
+              }
+            ],
+            "returns": "void",
+            "lifetime": "retained",
+            "invoke": "foreign"
+          }
+        },
+        {
+          "context": "wake"
+        }
+      ],
+      "returns": "i32"
+    },
+    {
+      "name": "muWakerRelease",
+      "symbol": "mu_waker_release",
+      "params": [
+        {
+          "callback": {
+            "release": "muWakerStart:wake"
+          }
+        },
+        {
+          "context": "muWakerStart:wake"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "name": "muWakerArm",
+      "symbol": "mu_waker_arm",
+      "params": [],
+      "returns": "void"
+    },
+    {
+      "name": "muWakerStop",
+      "symbol": "mu_waker_stop",
+      "params": [],
+      "returns": "i32"
+    },
+    {
+      "name": "muWake",
+      "symbol": "mu_wake",
+      "params": [],
+      "returns": "void"
     },
     {
       "name": "muTextInput",

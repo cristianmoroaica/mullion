@@ -11,5 +11,8 @@ clang -c native/mullion.c -o native/mullion.o $CFLAGS -O2 -Wall -Wextra
 clang -c native/net.c -o native/net.o $CFLAGS -O2 -Wall -Wextra
 clang -c native/http.c -o native/http.o $CFLAGS -O2 -Wall -Wextra
 clang -c native/ws.c -o native/ws.o $CFLAGS -O2 -Wall -Wextra
-ar rcs native/libmullion.a native/mullion.o native/net.o native/http.o native/ws.o
+clang -c native/wake.c -o native/wake.o $CFLAGS -O2 -Wall -Wextra
+# ar only adds and replaces members; start fresh so a removed object cannot linger.
+rm -f native/libmullion.a
+ar rcs native/libmullion.a native/mullion.o native/net.o native/http.o native/ws.o native/wake.o
 echo "built native/libmullion.a"

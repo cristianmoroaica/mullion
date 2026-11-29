@@ -15,6 +15,8 @@
 // rather than silently aliasing whatever now occupies that index.
 
 #include <SDL3/SDL.h>
+// Pushes an event and wakes the main thread's sleep (native/wake.c).
+bool mu_push_event(SDL_Event *e);
 #include <SDL3/SDL_opengl.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <locale.h>
@@ -1515,7 +1517,7 @@ static void tray_post(int entry) {
   SDL_zero(event);
   event.type = g_tray_event;
   event.user.code = entry;
-  SDL_PushEvent(&event);
+  mu_push_event(&event);
 }
 
 static void SDLCALL tray_callback(void *userdata, SDL_TrayEntry *native_entry) {
@@ -1818,7 +1820,7 @@ static void media_wake(void *ctx) {
   SDL_Event e;
   SDL_zero(e);
   e.type = g_media_event;
-  SDL_PushEvent(&e);
+  mu_push_event(&e);
 }
 
 // Waveform analysis is deliberately separate from playback's clock. It runs
@@ -3532,7 +3534,7 @@ static void dialog_post(int req, int kind, int n, const char *text) {
   e.type = g_dialog_event;
   e.user.code = req;
   e.user.data1 = m;
-  SDL_PushEvent(&e);
+  mu_push_event(&e);
 }
 
 static void SDLCALL dialog_cb(void *ud, const char * const *filelist, int filter) {
@@ -3896,7 +3898,7 @@ int mu_drop_push(int win, int kind, const uint8_t *path, size_t len) {
     p[len] = '\0';
     e.drop.data = p;
   }
-  return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
+  return mu_push_event(&e) ? MU_OK : MU_ERR_PLATFORM;
 }
 
 // Query the compositor's current keyboard-focus flag once when a runtime
@@ -3916,7 +3918,7 @@ int mu_focus_push(int win, int gained) {
   SDL_zero(e);
   e.type = gained ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST;
   e.window.windowID = s->id;
-  return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
+  return mu_push_event(&e) ? MU_OK : MU_ERR_PLATFORM;
 }
 
 // Test hook: enqueue the same close request a window manager sends. This is
@@ -3929,7 +3931,7 @@ int mu_window_close_push(int win) {
   SDL_zero(e);
   e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
   e.window.windowID = s->id;
-  return SDL_PushEvent(&e) ? MU_OK : MU_ERR_PLATFORM;
+  return mu_push_event(&e) ? MU_OK : MU_ERR_PLATFORM;
 }
 
 // --------------------------------------------------------- notifications

@@ -70,6 +70,11 @@ declare function muPresent(win: number): number;
 declare function muPumpEvents(cb: (t: number, a: number, b: number, c: number, d: number, s: string) => void): number;
 declare function muWaitEvents(timeoutMs: number,
                               cb: (t: number, a: number, b: number, c: number, d: number, s: string) => void): number;
+declare function muWakerStart(wake: () => void): number;
+declare function muWakerRelease(wake: () => void): void;
+declare function muWakerArm(): void;
+declare function muWakerStop(): number;
+declare function muWake(): void;
 
 declare function muTextInput(win: number, enabled: number): number;
 declare function muSetCursor(shape: number): number;
@@ -343,6 +348,22 @@ export function waitEvents(timeoutMs: number,
                            cb: (t: number, a: number, b: number, c: number, d: number, s: string) => void): number {
   return check(muWaitEvents(timeoutMs, cb), "wait");
 }
+
+/** Start the waker thread, which calls `onWake` on scriptc's loop when SDL has
+ *  something to deliver. Returns 1 when it watches the display connection, 0
+ *  when it watches only its own eventfd (offscreen driver, or no window yet),
+ *  negative on failure. The registration keeps the loop alive until
+ *  `wakerRelease` is called with the same function. */
+export function wakerStart(onWake: () => void): number { return muWakerStart(onWake); }
+/** Drop the registration `wakerStart` made; pass the same function value.
+ *  Stop the waker first. */
+export function wakerRelease(onWake: () => void): void { muWakerRelease(onWake); }
+/** Let the waker fire once more; call it before each sleep. */
+export function wakerArm(): void { muWakerArm(); }
+/** Stop and join the waker thread. Safe to call when it is not running. */
+export function wakerStop(): void { muWakerStop(); }
+/** Wake the loop's sleep as if SDL had an event to deliver. */
+export function wake(): void { muWake(); }
 
 export function textInput(win: number, enabled: boolean): void { check(muTextInput(win, enabled ? 1 : 0), "text input"); }
 /** Best effort: a platform with no cursor concept (or a headless driver) is not
