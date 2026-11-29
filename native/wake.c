@@ -8,10 +8,22 @@
 // sockets and child processes are serviced) instead of inside SDL_WaitEvent.
 //
 // It watches two fds: an eventfd that mu_wake() writes (native workers, and
-// every event Mullion pushes itself) and the display connection's fd. It never
-// reads the display connection; the main thread's pump does. Each wait is
-// armed by the main thread before it sleeps and fires at most one callback,
-// so data the main thread has not consumed yet cannot make the thread spin.
+// every event Mullion pushes itself) and the display connection's fd. Each
+// wait is armed by the main thread before it sleeps and fires at most one
+// callback, so data the main thread has not consumed yet cannot make the
+// thread spin.
+//
+// On Wayland a raw poll of the socket is not enough. Any read of the
+// connection (a vsync present waiting for its frame callback, or another
+// thread dispatching its own queue) also moves input into the default queue
+// without dispatching it, and then the socket is no longer readable while that
+// input waits. Measured on Hyprland: a key read that way while the main
+// thread slept waited for the next event or the 250 ms floor. So the waker
+// joins libwayland's reader protocol: wl_display_prepare_read fails when the
+// default queue already holds events (fire at once), and while it is prepared
+// no other thread's read can complete without it, so after poll it either
+// reads (events go to their queues; the main thread's pump dispatches them)
+// or cancels. It never dispatches.
 
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
@@ -37,6 +49,12 @@ static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static bool g_armed;
 static _Atomic bool g_stopping;
 
+// libwayland's reader protocol, when the display is Wayland.
+static void *g_wl;
+static int (*p_prepare_read)(void *);
+static int (*p_read_events)(void *);
+static void (*p_cancel_read)(void *);
+
 void mu_wake(void) {
   int fd = atomic_load(&g_efd);
   if (fd >= 0) {
@@ -61,10 +79,23 @@ static void *waker_main(void *arg) {
     pthread_mutex_unlock(&g_m);
     if (atomic_load(&g_stopping)) break;
 
+    // Events another thread already read into the default queue: report now.
+    bool prepared = false;
+    if (g_wl) {
+      if (p_prepare_read(g_wl) != 0) {
+        g_cb(g_ctx);
+        continue;
+      }
+      prepared = true;
+    }
     struct pollfd p[2] = {{efd, POLLIN, 0}, {g_disp, POLLIN, 0}};
     int n;
     do n = poll(p, g_disp >= 0 ? 2 : 1, -1);
     while (n < 0 && errno == EINTR);
+    if (prepared) {
+      if (n > 0 && (p[1].revents & POLLIN)) (void)p_read_events(g_wl);
+      else p_cancel_read(g_wl);
+    }
     if (n > 0 && (p[0].revents & POLLIN)) {
       uint64_t v;
       (void)!read(efd, &v, sizeof v);
@@ -79,6 +110,7 @@ static void *waker_main(void *arg) {
 // already loaded (RTLD_NOLOAD), so Mullion takes no link dependency on either.
 static int display_fd(void) {
   int fd = -1;
+  g_wl = NULL;
   int count = 0;
   SDL_Window **ws = SDL_GetWindows(&count);
   if (ws && count > 0) {
@@ -88,7 +120,14 @@ static int display_fd(void) {
     if (wl) {
       void *lib = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_NOLOAD);
       int (*get_fd)(void *) = lib ? (int (*)(void *))dlsym(lib, "wl_display_get_fd") : NULL;
+      if (lib) {
+        p_prepare_read = (int (*)(void *))dlsym(lib, "wl_display_prepare_read");
+        p_read_events = (int (*)(void *))dlsym(lib, "wl_display_read_events");
+        p_cancel_read = (void (*)(void *))dlsym(lib, "wl_display_cancel_read");
+      }
       if (get_fd) fd = get_fd(wl);
+      if (fd >= 0 && p_prepare_read && p_read_events && p_cancel_read) g_wl = wl;
+      // SDL keeps the library loaded, so the pointers outlive this handle.
       if (lib) dlclose(lib);
     } else if (x11) {
       void *lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_NOLOAD);
