@@ -14,8 +14,8 @@ does on screen: a mullion is the bar that divides a window into panes, and the
 toolkit lays out native windows in rows and columns of panes.
 
 > **Status: alpha (0.1.0-alpha.1).** Linux only (Wayland and X11 through SDL3).
-> The API will change. Licensed under [MPL-2.0](#license). It depends on a patched build of
-> [scriptc](https://github.com/vercel-labs/scriptc); see
+> The API will change. Licensed under [MPL-2.0](#license). It compiles through
+> [scriptc](https://github.com/vercel-labs/scriptc) 0.4.17; see
 > [Toolchain](#toolchain).
 
 ```tsx
@@ -43,7 +43,7 @@ run(cfg, render);
 ```
 
 ```sh
-mullion build counter.tsx -o counter   # ~4 s, a 0.9 MB executable
+mullion build counter.tsx -o counter   # ~4 s, about a 1 MB executable
 ./counter
 ```
 
@@ -191,20 +191,20 @@ The test suite also uses `ffmpeg`, the `openssl` CLI and `python3`.
 ### Toolchain
 
 Mullion compiles through [scriptc](https://github.com/vercel-labs/scriptc), a
-TypeScript-to-native compiler, and needs a scriptc with one fix applied
-(`fix/ffi-bound-ambient-trap`, commit `dc3462b` on top of upstream
-`c9f532f`). Stock 0.0.35 classifies manifest-bound ambients as
-ambient-undefined, so a call whose result directly initialises a binding —
-`const t = muTicks();` — is dropped. The build exits 0 and the binary throws
-`ReferenceError` at runtime. Newer upstream releases have not been tried here.
+TypeScript-to-native compiler. `npm install` puts scriptc 0.4.17, a native
+executable, at `node_modules/.bin/scriptc`, and the build uses it from there.
+`MULLION_SCRIPTC` points the build at another one: an executable, or a
+`bootstrap.js` from a scriptc source checkout, which runs under node.
 
-`tests/toolchain.sh` fails loudly if the toolchain in use has this defect, so
-you can check any scriptc build against it. There are no `| 0` workarounds
-anywhere in this repository.
+scriptc 0.0.35 dropped an FFI call whose result directly initialises a binding
+(`const t = muTicks();`): the build exited 0 and the binary threw
+`ReferenceError` at runtime. 0.4.17 does not. `tests/toolchain.sh` fails
+loudly if the scriptc in use has this defect, so you can check any scriptc
+build against it. There are no `| 0` workarounds anywhere in this repository.
 
-The build looks for the patched CLI at
-`../scriptc-fork/packages/cli/dist/bootstrap.js`, a sibling checkout of this
-repository. Point `MULLION_SCRIPTC` at it if it lives elsewhere.
+scriptc compiles only ES modules, and takes the module kind from the nearest
+`package.json`. The compiler marks its generated `.mullion/` folder as a
+module, so an app can live inside a CommonJS package.
 
 The compiler carries the type environment its runtime needs. `runtime/app.ts`
 uses `process` and `runtime/http.ts` imports `node:fs`, and TypeScript would
@@ -800,7 +800,7 @@ For apps and debugging:
 | `MULLION_IMAGE_BUDGET_MB` | decoded image cache budget (default 64) |
 | `MULLION_WS_MAX_MSG` | largest WebSocket message accepted |
 | `MULLION_VIDEO_SW=1` | decode and upload video in software instead of through GL |
-| `MULLION_SCRIPTC` | path to the scriptc CLI the compiler runs |
+| `MULLION_SCRIPTC` | path to the scriptc CLI the compiler runs (default `node_modules/.bin/scriptc`) |
 
 Test doubles: `MULLION_DIALOG_TEST`, `MULLION_NOTIFICATION_TEST`,
 `MULLION_TRAY_TEST`, `MULLION_MEDIA_TEST` and `MULLION_RECORD_TEST` replace the
