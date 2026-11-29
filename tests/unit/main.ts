@@ -18,7 +18,7 @@ import { Dispatch, Input, KEY_A, KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT,
 import { hitTest } from "../../runtime/events.js";
 import { layout, wrap, wrapStats } from "../../runtime/layout.js";
 import { init, quit } from "../../runtime/native.js";
-import { width as textWidth } from "../../runtime/fonts.js";
+import { lineHeight, width as textWidth } from "../../runtime/fonts.js";
 
 let passed = 0;
 let failed = 0;
@@ -533,6 +533,74 @@ function testRowChildWrapsAtFinalWidth(): void {
   ok("no line is wider than the pane it sits in, got " + String(widest), widest <= 600);
 }
 
+// ---- a box given a width and told to grow is measured at the width it got.
+// `width: 0, grow: 1` is the flex-basis-0 idiom: take what is left, whatever the
+// content wants. The box used to be measured only at its declared 0, so the
+// text in it was wrapped one word per line for its height and drawn at the
+// real width: the row was the wrong height, and in a scroll view the content
+// height was wrong, cutting off the last rows.
+function testGrownSizedBoxMeasuresAtItsWidth(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+
+  const row = makeBox(t, styled());
+  t.node(row).style.direction = DIR_ROW;
+  t.append(root, row);
+  const side = makeBox(t, styled());
+  t.node(side).style.width = 100;
+  t.append(row, side);
+  const pane = makeBox(t, styled());
+  t.node(pane).style.width = 0;
+  t.node(pane).style.grow = 1;
+  t.append(row, pane);
+  const text = t.create(TAG_TEXT, styled());
+  t.node(text).text = "A message long enough to wrap over a few lines at the width the pane "
+    + "really gets, and over very many more if it were wrapped one word to a line.";
+  t.append(pane, text);
+  const below = makeBox(t, styled());
+  t.node(below).style.height = 10;
+  t.append(root, below);
+
+  layout(t, 500, 1000);
+  const n = t.node(text);
+  ok("the pane grew to what is left", t.node(pane).w === 400);
+  ok("the text wrapped at the pane's width, got " + String(n.wrapW), n.wrapW === 400);
+  ok("the text took a few lines, got " + String(n.lines.length),
+     n.lines.length > 1 && n.lines.length < 6);
+  eq("the row is as tall as its text", t.node(row).h, n.lines.length * lineHeight(15, false));
+  eq("what comes below starts under the text", t.node(below).y, t.node(row).h);
+
+  // In a scroll view the content height is the drawn height, so the end of
+  // the content can be scrolled to.
+  const s = new Tree();
+  const sroot = makeBox(s, styled());
+  s.root = sroot;
+  s.node(sroot).style.direction = DIR_ROW;
+  const sside = makeBox(s, styled());
+  s.node(sside).style.width = 100;
+  s.append(sroot, sside);
+  const spane = makeBox(s, styled());
+  s.node(spane).style.width = 0;
+  s.node(spane).style.grow = 1;
+  s.append(sroot, spane);
+  const scrollS = styled();
+  scrollS.grow = 1;
+  const view = s.create(TAG_SCROLL, scrollS);
+  s.append(spane, view);
+  let last = -1;
+  for (let i = 0; i < 20; i++) {
+    const line = s.create(TAG_TEXT, styled());
+    s.node(line).text = t.node(text).text;
+    s.append(view, line);
+    last = line;
+  }
+  layout(s, 500, 300);
+  const v = s.node(view);
+  const l = s.node(last);
+  eq("the scroll content ends where its last row does", v.contentH, l.y + l.h - v.y);
+}
+
 init();
 testGrowExact();
 
@@ -712,6 +780,7 @@ function testScrollAbsorbsSoSiblingsSurvive(): void {
 }
 
 testRowChildWrapsAtFinalWidth();
+testGrownSizedBoxMeasuresAtItsWidth();
 testWrapReuseAcrossFrames();
 testNestedRowsWrapOnce();
 testScrollAbsorbsSoSiblingsSurvive();

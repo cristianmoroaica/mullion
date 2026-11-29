@@ -315,10 +315,17 @@ function ageTextCaches(): void {
 }
 
 /** Bottom-up pass. `availW` is the width the node may occupy, used for wrapping. */
-export function measure(t: Tree, id: number, availW: number, availH: number): void {
+export function measure(t: Tree, id: number, availW: number, availH: number,
+                        given: boolean = false): void {
   const n = t.node(id);
   const s = n.style;
-  const innerAvailW = (s.width === AUTO ? availW : s.width) - s.padLeft - s.padRight;
+  // A declared width is what the box is measured at, unless its row already
+  // knows the width it gets (`given`): `grow` can widen a box past its
+  // declared width, and `width: 0, grow: 1` is the usual way to ask for
+  // whatever is left. Measured at 0, the text in such a box wraps a word to a
+  // line, and every height above it is wrong.
+  const outerW = s.width === AUTO || given ? availW : s.width;
+  const innerAvailW = outerW - s.padLeft - s.padRight;
   const innerAvailH = (s.height === AUTO ? availH : s.height) - s.padTop - s.padBottom;
 
   if (n.tag === TAG_INPUT) { measureField(n, innerAvailW); return; }
@@ -326,8 +333,8 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   // one measured last at this size already holds the answer. Rows measure
   // their children once to find their basis and again at the width they got,
   // and when the two agree this saves walking the whole subtree twice.
-  if (n.measuredW === availW && n.measuredH === availH) return;
-  n.measuredW = availW;
+  if (n.measuredW === outerW && n.measuredH === availH) return;
+  n.measuredW = outerW;
   n.measuredH = availH;
   if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON) {
     const found = n.rich ? wrappedKeeping(n.text, s.fontSize, s.bold, innerAvailW)
@@ -374,8 +381,8 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   }
   if (inFlow > 1) mainSum += s.gap * (inFlow - 1);
   if (s.direction === DIR_ROW) {
-    const narrowedH = rowNarrowedHeight(t, n, innerAvailW, innerAvailH);
-    if (narrowedH > crossMax) crossMax = narrowedH;
+    const resizedH = rowResizedHeight(t, n, innerAvailW, innerAvailH);
+    if (resizedH >= 0) crossMax = resizedH;
   }
 
   if (s.direction === DIR_ROW) {
@@ -385,31 +392,47 @@ export function measure(t: Tree, id: number, availW: number, availH: number): vo
   }
 }
 
-/** The height of the tallest child a row narrows, once each is measured again
- *  at the width the row will give it; 0 if it narrows none.
+/** The row's height once every child the row resizes is measured again at the
+ *  width the row will give it; -1 if it resizes none.
  *
  *  A row's children are first measured against the row's whole width, and a
  *  row's height comes from that. A child that ends up narrower -- a message's
  *  text beside its avatar, a field beside its buttons -- wraps to more lines
  *  than that first measure counted, and without this its last lines spill
- *  over whatever comes below the row. The second measure is at the width the
- *  child is arranged at, so arrange finds it already done. */
-function rowNarrowedHeight(t: Tree, n: Node, innerAvailW: number, innerAvailH: number): number {
+ *  over whatever comes below the row. A child with a declared width that the
+ *  row grows (or a clipping one it shrinks) is measured again too; it may get
+ *  shorter, so the height is taken over all the children afterwards rather
+ *  than only raised. The second measure is at the width the child is arranged
+ *  at, so arrange finds it already done. */
+function rowResizedHeight(t: Tree, n: Node, innerAvailW: number, innerAvailH: number): number {
   const all = n.children;
   const kids: number[] = [];
   for (let i = 0; i < all.length; i++) {
     if (t.node(all[i]!).style.position !== POS_ABSOLUTE) kids.push(all[i]!);
   }
-  if (kids.length < 2) return 0;
+  if (kids.length < 2 && (kids.length === 0 || t.node(kids[0]!).style.width === AUTO)) return -1;
   const sizes = mainSizes(t, n, kids, true, innerAvailW);
+  let resized = false;
+  for (let i = 0; i < kids.length; i++) {
+    const kn = t.node(kids[i]!);
+    const ks = kn.style;
+    if (ks.width !== AUTO) {
+      if (sizes[i]! === ks.width) continue;
+      measure(t, kids[i]!, sizes[i]!, innerAvailH, true);
+      resized = true;
+      continue;
+    }
+    if (sizes[i]! >= innerAvailW) continue;
+    // Content that already fits the narrower width wraps exactly as before.
+    if (kn.contentW + ks.padLeft + ks.padRight <= sizes[i]!) continue;
+    measure(t, kids[i]!, sizes[i]!, innerAvailH);
+    resized = true;
+  }
+  if (!resized) return -1;
   let tallest = 0;
   for (let i = 0; i < kids.length; i++) {
     const kn = t.node(kids[i]!);
     const ks = kn.style;
-    if (ks.width !== AUTO || sizes[i]! >= innerAvailW) continue;
-    // Content that already fits the narrower width wraps exactly as before.
-    if (kn.contentW + ks.padLeft + ks.padRight <= sizes[i]!) continue;
-    measure(t, kids[i]!, sizes[i]!, innerAvailH);
     const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
     if (kh > tallest) tallest = kh;
   }
@@ -655,10 +678,12 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
     // so re-measure every auto-width child against the width it actually got.
     // Columns need no equivalent: a stretched column child is already as wide as
     // the width it was measured with.
+    // A child with a declared width is measured again only when the row gave
+    // it another one (grown, or a clipping box shrunk).
     for (let i = 0; i < kids.length; i++) {
       const kn = t.node(kids[i]!);
-      if (kn.style.width !== AUTO) continue;   // measured at its declared width
-      measure(t, kids[i]!, base[i]!, innerCross);
+      if (kn.style.width === AUTO) measure(t, kids[i]!, base[i]!, innerCross);
+      else if (base[i]! !== kn.style.width) measure(t, kids[i]!, base[i]!, innerCross, true);
     }
   }
 
@@ -816,7 +841,7 @@ function placePopovers(t: Tree, w: number, h: number): void {
     if (pw > w) pw = w;
     // Re-measure at the width it actually gets, so text inside wraps to the
     // popover and not to whatever its parent had available.
-    measure(t, id, pw, h);
+    measure(t, id, pw, h, true);
     let ph = s.height !== AUTO ? s.height : n.contentH + s.padTop + s.padBottom;
     if (ph < s.minHeight) ph = s.minHeight;
     if (ph > h) ph = h;
