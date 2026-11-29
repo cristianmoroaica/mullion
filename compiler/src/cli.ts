@@ -176,7 +176,7 @@ function build(entry: string, output: string, extraArgs: string[]): void {
   if (generatedEntry === "") fail("entry did not produce generated output");
 
   const scriptc = process.env["MULLION_SCRIPTC"] ??
-    path.join(REPO, "..", "scriptc-fork", "packages", "cli", "dist", "bootstrap.js");
+    path.join(REPO, "node_modules", ".bin", "scriptc");
   const runner = path.join(REPO, "scripts", "run-scriptc.sh");
   const args = ["build", generatedEntry, "--ffi", path.join(RUNTIME, "ffi.json"),
                 "-o", path.resolve(output), ...extraArgs];

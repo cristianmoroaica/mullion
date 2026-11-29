@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-SCRIPTC="${MULLION_SCRIPTC:-../scriptc-fork/packages/cli/dist/bootstrap.js}"
+SCRIPTC="${MULLION_SCRIPTC:-node_modules/.bin/scriptc}"
 out=$(mktemp -u /tmp/mullion-probe.XXXX)
 
 if ! scripts/run-scriptc.sh "$SCRIPTC" build tests/toolchain/probe.ts \
@@ -26,7 +26,5 @@ fi
 
 echo "  FAIL toolchain drops FFI calls in initializer position"
 echo "       got: $result"
-echo "       This scriptc needs the fix from fix/ffi-bound-ambient-trap:"
-echo "       manifest-bound ambients must not be claimed by the"
-echo "       ambient-undefined trap lowering."
+echo "       scriptc 0.0.35 has this defect; 0.4.17 does not."
 exit 1

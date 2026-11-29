@@ -9,4 +9,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-exec flock out/.scriptc.lock node "$@"
+# The first argument is the scriptc CLI: the native executable from npm, or a
+# bootstrap.js from a source checkout, which runs under node.
+cli=$1
+shift
+case "$cli" in
+  *.js) exec flock out/.scriptc.lock node "$cli" "$@" ;;
+  *) exec flock out/.scriptc.lock "$cli" "$@" ;;
+esac

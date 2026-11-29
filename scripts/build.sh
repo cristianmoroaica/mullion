@@ -18,7 +18,7 @@ bash scripts/build-native.sh
 node_modules/.bin/tsc -p compiler/tsconfig.json
 echo "built compiler/dist"
 
-SCRIPTC="${MULLION_SCRIPTC:-../scriptc-fork/packages/cli/dist/bootstrap.js}"
+SCRIPTC="${MULLION_SCRIPTC:-node_modules/.bin/scriptc}"
 RUN_SCRIPTC="$PWD/scripts/run-scriptc.sh"
 
 node compiler/dist/cli.js build apps/tasks/main.tsx -o out/tasks
