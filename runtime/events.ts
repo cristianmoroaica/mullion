@@ -664,7 +664,8 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
   io.pointerOut = false;
   if (t.root < 0) return;
   if (refreshHover(t, io)) out.redraw = true;
-  trackCanvas(t, io, out, hitTop(t, x, y), x, y);
+  const hit = hitTop(t, x, y);
+  trackCanvas(t, io, out, hit, x, y);
 
   if (io.selecting) {
     const focused = findByKey(t, io.focusKey);
@@ -674,7 +675,6 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
       return;
     }
   }
-  const hit = hitTop(t, x, y);
   const target = hit >= 0 ? clickableAncestor(t, hit) : -1;
   let key = target >= 0 ? t.node(target).key : "";
   const span = hit >= 0 ? spanUnder(t, t.node(hit), x, y) : -1;

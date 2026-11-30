@@ -8,9 +8,9 @@
 # it, and that pointer and click reports are in the canvas's own coordinates
 # wherever it is shown: scrolled, in a modal, in a popover. The window is
 # 320x240 and white; the pie (red right half, blue left half, centre 100,100,
-# radius 80) fills a 200x200 canvas at the top left; the ring (green, radius
-# 30, 12 wide, from the top clockwise to the left) is in a 100x100 canvas 150
-# px down a 120x100 scroll view at (200,0).
+# radius 80, split 0.1 rad off vertical) fills a 200x200 canvas at the top
+# left; the ring (green, radius 30, 12 wide, from the top clockwise to the
+# left) is in a 100x100 canvas 150 px down a 120x100 scroll view at (200,0).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -45,7 +45,9 @@ neither() { [ "$1" != "FF0000" ] && [ "$1" != "0000FF" ] && echo yes || echo "no
 out=$(drive "shot:$dir/pie.bmp|move:250,50|wheel:-300|shot:$dir/ring.bmp")
 check "the pie's right wedge is red" "$(px "$dir/pie.bmp" 130 100)" "FF0000"
 check "the pie's left wedge is blue" "$(px "$dir/pie.bmp" 70 100)" "0000FF"
-check "on the wedge boundary at (100,15) is neither pure wedge" "$(neither "$(px "$dir/pie.bmp" 100 15)")" "yes"
+# The split leans 0.1 rad clockwise off vertical, so on row 75 it crosses
+# x = 102.46, through the middle of pixel 102: that pixel is a blend of both.
+check "on the wedge boundary at (102,75) is neither pure wedge" "$(neither "$(px "$dir/pie.bmp" 102 75)")" "yes"
 check "outside the pie is the window" "$(px "$dir/pie.bmp" 195 100)" "FFFFFF"
 # Along row 60 the red rim goes from red to white through a blend: the edge
 # is antialiased, not stepped.
@@ -93,12 +95,12 @@ out=$(drive "click:@open-pop|click:$((mx + 5)),$((my + 6))")
 check "a canvas in a popover reports its own coordinates" "$(events "$out" "menu click")" "menu click 5 6;"
 
 # ---- a canvas animating every frame holds its memory
-# Frames 1300 to 2300: past the runtime's warm-up, which grows the heap once
-# a little after frame 1000 with or without a canvas.
-out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_CANVAS_SPIN=1 MULLION_EXIT_AFTER=2400 timeout 120 "$APP" 2>/dev/null)
-h1=$(echo "$out" | sed -n 's/^spin 1300 heap_kb \([0-9]*\).*/\1/p')
-h2=$(echo "$out" | sed -n 's/^spin 2300 heap_kb \([0-9]*\).*/\1/p')
-check "1000 frames of a turning pie: heap moved under 64 KiB (at 1300: $h1, at 2300: $h2)" \
+# Frames 4000 to 8000: well past the runtime's warm-up, which grows the heap
+# in steps until about frame 3000 with or without a canvas.
+out=$(cd "$dir" && SDL_VIDEODRIVER=offscreen MULLION_CANVAS_SPIN=1 MULLION_EXIT_AFTER=8100 timeout 240 "$APP" 2>/dev/null)
+h1=$(echo "$out" | sed -n 's/^spin 4000 heap_kb \([0-9]*\).*/\1/p')
+h2=$(echo "$out" | sed -n 's/^spin 8000 heap_kb \([0-9]*\).*/\1/p')
+check "4000 frames of a turning pie: heap moved under 64 KiB (at 4000: $h1, at 8000: $h2)" \
   "$([ -n "$h2" ] && [ -n "$h1" ] && [ $((h2 - h1)) -lt 64 ] && [ $((h2 - h1)) -gt -64 ] && echo yes)" "yes"
 
 echo "canvas: $pass passed, $fail failed"

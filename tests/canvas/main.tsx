@@ -18,7 +18,10 @@ import { onFrame } from "../../runtime/timers.js";
 class State {
   modal: boolean = false;
   pop: boolean = false;
-  turn: number = 0;
+  // The split leans 0.1 rad off vertical, so the boundary between the halves
+  // crosses pixels part way and its blend shows (a split on a pixel edge is
+  // rightly pure on both sides).
+  turn: number = 0.1;
   frames: number = 0;
 }
 
@@ -121,9 +124,9 @@ function spin(now: number): void {
   onFrame(spin);
   state.turn += 0.05;
   state.frames++;
-  // Sampled after the runtime's own warm-up, which settles a little past
-  // frame 1000 whatever is drawn (tests/heap.sh starts at 1000 too).
-  if (state.frames === 1300 || state.frames === 2300) {
+  // Sampled well after the runtime's own warm-up, which keeps growing the
+  // heap in steps until about frame 3000 whatever is drawn.
+  if (state.frames === 4000 || state.frames === 8000) {
     console.log("spin " + String(state.frames) + " heap_kb " + String(heapKb()));
   }
   invalidate();

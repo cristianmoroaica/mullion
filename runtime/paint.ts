@@ -153,8 +153,12 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
     const box = intersect(clip, new ClipRect(x, y, node.w, node.h));
     if (box.w > 0 && box.h > 0) {
       clipSet(win, box.x, box.y, box.w, box.h);
-      t.drawHandlers[node.onDraw]!(new Graphics(win, x, y, a));
-      restoreClip(win, clip);
+      // A draw callback that throws still gives the clip back.
+      try {
+        t.drawHandlers[node.onDraw]!(new Graphics(win, x, y, a));
+      } finally {
+        restoreClip(win, clip);
+      }
     }
   }
 

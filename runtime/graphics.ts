@@ -635,11 +635,26 @@ export class Graphics {
     const c = hexColor(color);
     const a = Math.round(c.a * this.alpha);
     if (a <= 0) return;
-    const f = new Float32Array(tris.length);
-    for (let i = 0; i + 2 < tris.length; i += 3) {
-      f[i] = tris[i]! + this.originX;
-      f[i + 1] = tris[i + 1]! + this.originY;
-      f[i + 2] = tris[i + 2]!;
+    // A triangle with a coordinate or coverage that is not a finite number
+    // (a NaN or an Infinity from the app's arithmetic) is left out whole, so
+    // the renderer never sees it.
+    const keep: number[] = [];
+    for (let t = 0; t + 8 < tris.length; t += 9) {
+      let finite = true;
+      for (let k = 0; k < 9; k++) if (!Number.isFinite(tris[t + k]!)) { finite = false; break; }
+      if (finite) keep.push(t);
+    }
+    if (keep.length === 0) return;
+    const f = new Float32Array(keep.length * 9);
+    let o = 0;
+    for (let j = 0; j < keep.length; j++) {
+      const t = keep[j]!;
+      for (let v = 0; v < 9; v += 3) {
+        f[o] = tris[t + v]! + this.originX;
+        f[o + 1] = tris[t + v + 1]! + this.originY;
+        f[o + 2] = tris[t + v + 2]!;
+        o += 3;
+      }
     }
     drawTriangles(this.win, new Uint8Array(f.buffer), c.r, c.g, c.b, a);
   }
