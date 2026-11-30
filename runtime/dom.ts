@@ -218,6 +218,9 @@ export class Node {
   onPointer: number = -1;    // index into Tree.pointerHandlers (the pointer over a canvas)
   onCanvasClick: number = -1; // index into Tree.canvasClickHandlers (a click on a canvas)
   focusable: boolean = false;
+  /** A disabled button: drawn at half its colours, and a press, hover or
+   *  Tab stop for nothing, so a click on it reaches no box around it. */
+  disabled: boolean = false;
 
   /** Native image handle for TAG_IMAGE, -1 before it has been resolved. */
   image: number = -1;

@@ -123,6 +123,11 @@ interface ButtonProps extends BaseProps {
   key: string;
   onClick: () => void;
   children: string;
+  /** Shown at half its colours and inert: a click, a press or Return does
+   *  nothing, the pointer over it is not a hover (no hand cursor, and
+   *  `hovering` is false for it), Tab passes over it, and a click on it does
+   *  not reach a clickable box around it. */
+  disabled?: boolean;
 }
 
 interface FieldProps extends BaseProps {

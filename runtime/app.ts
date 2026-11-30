@@ -76,10 +76,12 @@ import {
   EV_TRAY,
   EV_WHEEL,
   EV_WINDOW_CLOSE,
+  appId,
   cacheHits,
   cacheMisses,
   init,
   quit,
+  setAppId,
   anonKb as nativeAnonKb,
   capture,
   dropPush,
@@ -101,8 +103,12 @@ import {
   windowClosePush,
   clipboardSetFile,
   windowHide,
+  windowMinHeight,
+  windowMinWidth,
   windowRaise,
   windowScale,
+  windowSetMinSize,
+  windowSetSize,
   windowShow,
   windowVisible as nativeWindowVisible,
   windowWidth
@@ -128,6 +134,15 @@ export class Config {
   width: number = 900;
   height: number = 620;
   resizable: boolean = true;
+  /** The smallest the user may make the window, in logical pixels; 0 for no
+   *  limit on that axis. */
+  minWidth: number = 0;
+  minHeight: number = 0;
+  /** The name the desktop knows the app by: the Wayland app_id and the X11
+   *  WM_CLASS, which a .desktop file's StartupWMClass matches. Empty leaves it
+   *  to SDL (SDL_APP_ID, or the executable's name). It is set once, before
+   *  the first window opens; `openWindow` ignores it. */
+  appId: string = "";
   /** The window's own colour under everything. With alpha below 255 the window
    *  opens see-through, and the desktop shows wherever the paint is translucent
    *  (blurred, or as glass, by a compositor that does that). */
@@ -184,6 +199,9 @@ const wins: Win[] = [];
 export function openWindow(cfg: Config, render: (t: Tree) => number): Win {
   const w = new Win(cfg.background, render);
   w.handle = windowCreate(cfg.width, cfg.height, cfg.title, cfg.resizable, cfg.background.a < 255);
+  if (cfg.minWidth > 0 || cfg.minHeight > 0) {
+    windowSetMinSize(w.handle, cfg.minWidth > 0 ? cfg.minWidth : 0, cfg.minHeight > 0 ? cfg.minHeight : 0);
+  }
   w.focused = nativeWindowFocused(w.handle);
   w.visible = nativeWindowVisible(w.handle);
   w.title = cfg.title;
@@ -486,6 +504,8 @@ export function invalidate(): void { invalidateAll(); }
 
 export function run(cfg: Config, render: (t: Tree) => number,
                     ready?: (w: Win) => void): void {
+  // SDL reads the app id as video starts, so it is set before init.
+  if (cfg.appId.length > 0) setAppId(cfg.appId);
   init();
   const first = openWindow(cfg, render);
   setScale(windowScale(first.handle));
@@ -818,6 +838,14 @@ export async function runLoop(): Promise<void> {
         mouseMove(t, io, out, x, y);
         mouseDown(t, io, out, x, y);
         mouseUp(t, io, out, x, y);
+      } else if (verb === "down" || verb === "up") {
+        // "down:x,y" or "down:@key" presses the primary button there and
+        // "up:" releases it: the frames between show what a held press draws.
+        const x = drivePointX(t, arg, verb);
+        const y = drivePointY(t, arg);
+        mouseMove(t, io, out, x, y);
+        if (verb === "down") mouseDown(t, io, out, x, y);
+        else mouseUp(t, io, out, x, y);
       } else if (verb === "rclick") {
         // "rclick:x,y" or "rclick:@key": the secondary button.
         const x = drivePointX(t, arg, "rclick");
@@ -928,6 +956,19 @@ export async function runLoop(): Promise<void> {
         const target = comma < 0 ? "" : arg.substring(comma + 1);
         notificationInvokeForTest(id, "default", target);
         if (notificationsTick()) active.needsRedraw = true;
+      } else if (verb === "winsize") {
+        // "winsize:w,h": the window itself is resized, as a compositor's
+        // resize does, and SDL keeps it within its minimum.
+        const comma = arg.indexOf(",");
+        windowSetSize(active.handle, parseInt(arg.substring(0, comma), 10),
+                      parseInt(arg.substring(comma + 1), 10));
+        pumpEvents(handle);
+      } else if (verb === "winfo") {
+        // What SDL holds for the window, and the size its tree is laid out at.
+        console.log("window size=" + String(windowWidth(active.handle)) + "x" + String(windowHeight(active.handle)) +
+                    " laid=" + String(active.width) + "x" + String(active.height) +
+                    " min=" + String(windowMinWidth(active.handle)) + "x" + String(windowMinHeight(active.handle)) +
+                    " app_id=" + appId());
       } else if (verb === "shot") {
         // Re-paint without swapping: after a present the back buffer holds
         // undefined pixels, so a capture taken then reads garbage.

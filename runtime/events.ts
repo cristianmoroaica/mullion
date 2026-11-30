@@ -98,7 +98,8 @@ function trailAt(t: Tree, io: Input): string {
   let trail = "";
   while (cur >= 0) {
     const key = t.node(cur).key;
-    if (key.length > 0) trail = trail + "|" + key;
+    // A disabled button is never hovered, so an app's hover style skips it.
+    if (key.length > 0 && !t.node(cur).disabled) trail = trail + "|" + key;
     cur = t.node(cur).parent;
   }
   return trail.length > 0 ? trail + "|" : "";
@@ -224,6 +225,8 @@ export function popoverAncestor(t: Tree, id: number): number {
 function clickableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
+    // A disabled button takes the click and does nothing with it.
+    if (t.node(cur).disabled) return -1;
     if (t.node(cur).onClick >= 0 || t.node(cur).onCanvasClick >= 0) return cur;
     // A popover or a modal is a boundary: a press inside it never reaches
     // the row it was declared in.
@@ -239,6 +242,7 @@ function focusableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
     const node = t.node(cur);
+    if (node.disabled) return -1;
     if (node.onClick >= 0 || node.onCanvasClick >= 0 || node.onInput >= 0 || node.selectable) return cur;
     if (floats(node.tag)) return -1;
     cur = node.parent;

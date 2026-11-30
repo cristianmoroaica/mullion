@@ -316,6 +316,25 @@ function ageTextCaches(): void {
   if (narrowNow.size > WRAP_CACHE) { narrowBefore = narrowNow; narrowNow = new Map<string, number>(); }
 }
 
+/** The width a child asks of its parent before anything is shrunk or grown:
+ *  its declared width, or its content and padding, and never less than its
+ *  `minWidth`. The parent measures its children with this and places them
+ *  with it too; when the two differed, a box held open by its minimum was
+ *  placed at the minimum but counted at its content, and whatever came after
+ *  its parent was drawn over it. */
+function askedW(kn: Node): number {
+  const ks = kn.style;
+  const w = ks.width === AUTO ? kn.contentW + ks.padLeft + ks.padRight : ks.width;
+  return w < ks.minWidth ? ks.minWidth : w;
+}
+
+/** The height a child asks of its parent; see `askedW`. */
+function askedH(kn: Node): number {
+  const ks = kn.style;
+  const h = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
+  return h < ks.minHeight ? ks.minHeight : h;
+}
+
 /** Bottom-up pass. `availW` is the width the node may occupy, used for wrapping. */
 export function measure(t: Tree, id: number, availW: number, availH: number,
                         given: boolean = false): void {
@@ -371,8 +390,8 @@ export function measure(t: Tree, id: number, availW: number, availH: number,
     // but they contribute nothing to their parent's content size.
     if (ks.position === POS_ABSOLUTE) continue;
     inFlow++;
-    const kw = ks.width === AUTO ? kn.contentW + ks.padLeft + ks.padRight : ks.width;
-    const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
+    const kw = askedW(kn);
+    const kh = askedH(kn);
     if (s.direction === DIR_ROW) {
       mainSum += kw;
       if (kh > crossMax) crossMax = kh;
@@ -433,9 +452,7 @@ function rowResizedHeight(t: Tree, n: Node, innerAvailW: number, innerAvailH: nu
   if (!resized) return -1;
   let tallest = 0;
   for (let i = 0; i < kids.length; i++) {
-    const kn = t.node(kids[i]!);
-    const ks = kn.style;
-    const kh = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
+    const kh = askedH(t.node(kids[i]!));
     if (kh > tallest) tallest = kh;
   }
   return tallest;
@@ -472,10 +489,12 @@ export function minContentW(t: Tree, id: number): number {
     const ks = kn.style;
     if (ks.position === POS_ABSOLUTE) continue;
     inFlow++;
-    // A declared width is not shrinkable, so it is its own minimum.
-    const kmin = ks.width === AUTO
+    // A declared width is not shrinkable, so it is its own minimum; nor is
+    // anything below `minWidth`.
+    let kmin = ks.width === AUTO
       ? minContentW(t, kids2[i]!) + ks.padLeft + ks.padRight
       : ks.width;
+    if (kmin < ks.minWidth) kmin = ks.minWidth;
     if (s.direction === DIR_ROW) minMain += kmin;
     else if (kmin > minCross) minCross = kmin;
   }
@@ -507,9 +526,10 @@ export function minContentH(t: Tree, id: number): number {
     const ks = t.node(kid).style;
     if (ks.position === POS_ABSOLUTE) continue;
     inFlow++;
-    const km = ks.height === AUTO
+    let km = ks.height === AUTO
       ? minContentH(t, kid) + ks.padTop + ks.padBottom
       : ks.height;
+    if (km < ks.minHeight) km = ks.minHeight;
     sum += km;
     if (km > max) max = km;
   }
@@ -535,11 +555,7 @@ function mainSizes(t: Tree, n: Node, kids: number[], row: boolean, innerMain: nu
   for (let i = 0; i < kids.length; i++) {
     const kn = t.node(kids[i]!);
     const ks = kn.style;
-    let b: number;
-    if (row) b = ks.width === AUTO ? kn.contentW + ks.padLeft + ks.padRight : ks.width;
-    else b = ks.height === AUTO ? kn.contentH + ks.padTop + ks.padBottom : ks.height;
-    const min = row ? ks.minWidth : ks.minHeight;
-    if (b < min) b = min;
+    const b = row ? askedW(kn) : askedH(kn);
     base.push(b);
     used += b;
     growTotal += ks.grow;
@@ -710,6 +726,9 @@ export function arrange(t: Tree, id: number, x: number, y: number, w: number, h:
     else if (s.align === ALIGN_STRETCH) crossSize = innerCross;
     else crossSize = row ? kn.contentH + ks.padTop + ks.padBottom
                          : kn.contentW + ks.padLeft + ks.padRight;
+    // A minimum holds across the axis too, as the parent was measured with it.
+    const minCross = row ? ks.minHeight : ks.minWidth;
+    if (crossSize < minCross) crossSize = minCross;
     if (crossSize > innerCross) crossSize = innerCross;
 
     let crossPos = row ? innerY : innerX;

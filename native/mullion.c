@@ -267,6 +267,29 @@ int mu_init(void) {
   return MU_OK;
 }
 
+// The name the desktop knows the app by: the Wayland app_id and the X11
+// WM_CLASS, which a .desktop file's StartupWMClass matches. SDL reads the
+// hint when the video subsystem starts, so this must come before mu_init. A
+// SDL_APP_ID set in the environment still wins over it: SDL then refuses the
+// hint, which is not an error, so a launch script that exports it keeps
+// working.
+int mu_set_app_id(const uint8_t *id, size_t len) {
+  if (g_ready) return MU_ERR_INIT;
+  char buf[256];
+  size_t n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+  if (id && n) memcpy(buf, id, n);
+  buf[n] = '\0';
+  SDL_SetHint(SDL_HINT_APP_ID, buf);
+  return MU_OK;
+}
+
+// The app id SDL holds, a byte at a time; -1 past its end.
+int mu_app_id_byte(int i) {
+  const char *id = SDL_GetHint(SDL_HINT_APP_ID);
+  if (!id || i < 0 || (size_t)i >= SDL_strlen(id)) return -1;
+  return (unsigned char)id[i];
+}
+
 static void text_cache_drop_win(int win);
 
 int mu_window_create(int w, int h, const uint8_t *title, size_t title_len, int resizable, int transparent) {
@@ -320,6 +343,29 @@ int mu_window_destroy(int win) {
 
 int mu_window_width(int win)  { MuWin *s = win_of(win); if (!s) return MU_ERR_HANDLE; int w = 0, h = 0; SDL_GetWindowSize(s->w, &w, &h); return w; }
 int mu_window_height(int win) { MuWin *s = win_of(win); if (!s) return MU_ERR_HANDLE; int w = 0, h = 0; SDL_GetWindowSize(s->w, &w, &h); return h; }
+
+// The smallest the user may make the window, in logical pixels; 0 by 0 for
+// no limit.
+int mu_window_set_min_size(int win, int w, int h) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (w < 0 || h < 0) return MU_ERR_ARG;
+  return SDL_SetWindowMinimumSize(s->w, w, h) ? MU_OK : MU_ERR_PLATFORM;
+}
+int mu_window_min_width(int win)  { MuWin *s = win_of(win); if (!s) return MU_ERR_HANDLE; int w = 0, h = 0; SDL_GetWindowMinimumSize(s->w, &w, &h); return w; }
+int mu_window_min_height(int win) { MuWin *s = win_of(win); if (!s) return MU_ERR_HANDLE; int w = 0, h = 0; SDL_GetWindowMinimumSize(s->w, &w, &h); return h; }
+
+// Ask for a new window size, as a compositor's resize would, and wait for it
+// to land: SDL holds it within the window's minimum, and the resize event it
+// queues is what the app sees. For scripted tests.
+int mu_window_set_size(int win, int w, int h) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  if (w <= 0 || h <= 0) return MU_ERR_ARG;
+  if (!SDL_SetWindowSize(s->w, w, h)) return MU_ERR_PLATFORM;
+  SDL_SyncWindow(s->w);
+  return MU_OK;
+}
 
 // Logical-to-physical scale as a fixed-point x1000 integer, because the ABI
 // carries no floats we would trust to round-trip identically.

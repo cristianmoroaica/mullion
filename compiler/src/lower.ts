@@ -354,8 +354,10 @@ export class Lowerer {
     }
     if (tag === "button") {
       const label = children.length > 0 ? this.textValue(node as ts.JsxElement) : f.createStringLiteral("");
-      return f.createCallExpression(this.useElement("button"), undefined,
-        [style, keyExpr, label, this.requireString(a.get("onClick"), open, "onClick handler")]);
+      const args = [style, keyExpr, label, this.requireString(a.get("onClick"), open, "onClick handler")];
+      const disabled = this.attrValue(a.get("disabled"));
+      if (disabled !== undefined) args.push(disabled);
+      return f.createCallExpression(this.useElement("button"), undefined, args);
     }
     if (tag === "field") {
       const onSubmit = a.get("onSubmit");

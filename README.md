@@ -257,6 +257,17 @@ input event, timer, network or media callback, the runtime calls `render()`
 again and paints the result. Something that changes state from outside those
 paths calls `invalidate()`.
 
+`Config` holds the window's `title`, `width` and `height` (logical pixels),
+`resizable`, `background`, and two settings for the desktop:
+
+- `minWidth` and `minHeight`: the smallest the user may make the window, in
+  logical pixels. 0, the default, leaves that axis unlimited.
+- `appId`: the name the desktop knows the app by, the Wayland app_id and the
+  X11 WM_CLASS that a `.desktop` file's `StartupWMClass` matches. It is set
+  once, before the first window opens, so a launch script no longer needs
+  `SDL_APP_ID` (which still wins when it is set). Empty, the default, leaves
+  it to SDL.
+
 More windows come from `openWindow(cfg, render)`, each with its own render
 function. A `Win` can be hidden and shown, asked to close, and queried for
 focus and visibility; see [Tray and window lifecycle](#tray-and-window-lifecycle).
@@ -293,7 +304,7 @@ anything that needs a JavaScript engine at runtime, such as `eval`.
 | `box` | a column container (or a row with `style.row`) | `onClick`, `onContextMenu` |
 | `row` | a row container | same as `box` |
 | `text` | one string in one font | `spans`, `selectable`, `onSpanClick`, `onContextMenu` |
-| `button` | a pressable label; its child is one string | `onClick` (required) |
+| `button` | a pressable label; its child is one string | `onClick` (required), `disabled` |
 | `field` | a text input, one line or several (`maxLines`) | `value`, `onInput` (required), `placeholder`, `onSubmit` |
 | `scroll` | a clipping container that scrolls | — |
 | `spacer` | takes leftover space | `grow` |
@@ -316,6 +327,15 @@ The full prop types, with their documentation, are in `runtime/jsx.d.ts`.
 | clipping and scrolling | `clip`, `followEnd`, `keepAnchor` |
 | positioning | `position` (`static` `absolute`), `left`, `top`, `right`, `bottom`, `zIndex` |
 | images | `fit` (`contain` `cover` `fill`) |
+
+A `disabled` button is drawn at half its colours, label included, and is inert:
+a click, a press or Return does nothing, the pointer over it is no hover (no
+hand cursor, and `hovering` is false for it), Tab passes over it, and a click on
+it does not reach a clickable box around it.
+
+`minWidth` and `minHeight` hold a box open in both directions: its parent
+measures it at the minimum as well as placing it there, so what follows the
+parent starts after it.
 
 Layout follows CSS flexbox where that is predictable and departs where it is not:
 an item with a declared `height` keeps it under pressure instead of being
@@ -801,6 +821,9 @@ Drive verbs, separated by `|`:
 | verb | does |
 |---|---|
 | `click:x,y` / `click:@key` | press and release at a point, or at the centre of the node with that key |
+| `down:…` / `up:…` | press, or release, the primary button there (point or `@key`), so the frames between show a held press |
+| `winsize:w,h` | resize the window as a compositor would; SDL keeps it within the minimum size |
+| `winfo` | print the window's size, the size it was laid out at, its minimum size and the app id |
 | `type:text` / `burst:text` | type text as one event, or one event per character before the next frame |
 | `shot:path.bmp` | write the window's frame to a BMP |
 | `focus` / `blur` (optionally `:N`) | give or take OS focus from window N (1-based) |

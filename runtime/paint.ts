@@ -94,7 +94,8 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
   // offscreen layer. Overlapping children inside a faded box therefore blend
   // against each other, which a real layer would not do -- the tradeoff buys
   // fades and cross-dissolves with no render target and no extra memory.
-  const a = alpha * (s.opacity < 0 ? 0 : (s.opacity > 1 ? 1 : s.opacity));
+  // A disabled button is drawn at half its colours, label and all.
+  const a = alpha * (s.opacity < 0 ? 0 : (s.opacity > 1 ? 1 : s.opacity)) * (node.disabled ? 0.5 : 1);
   if (a <= 0.004) return;
   const fade = (v: number): number => Math.round(v * a);
 

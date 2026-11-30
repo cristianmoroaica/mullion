@@ -151,12 +151,17 @@ export function contextBox(style: Style, key: string, children: number[],
   return id;
 }
 
-export function button(style: Style, key: string, label: string, onClick: () => void): number {
+export function button(style: Style, key: string, label: string, onClick: () => void,
+                       disabled: boolean = false): number {
   const t = current;
   const id = t.create(TAG_BUTTON, style);
   t.node(id).text = label;
   attach(id, key, []);
-  t.onClick(id, onClick);
+  // A disabled button has no handler at all, so neither a click nor Return
+  // (even with focus left on it from before) can reach one, and it is no
+  // Tab stop.
+  if (disabled) t.node(id).disabled = true;
+  else t.onClick(id, onClick);
   return id;
 }
 

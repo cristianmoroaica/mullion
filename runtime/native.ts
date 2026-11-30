@@ -11,6 +11,8 @@
 
 declare function muInit(): number;
 declare function muQuit(): number;
+declare function muSetAppId(id: string): number;
+declare function muAppIdByte(i: number): number;
 
 declare function muWindowCreate(w: number, h: number, title: string, resizable: number, transparent: number): number;
 declare function muWindowDestroy(win: number): number;
@@ -18,6 +20,10 @@ declare function muWindowWidth(win: number): number;
 declare function muWindowHeight(win: number): number;
 declare function muWindowScaleX1000(win: number): number;
 declare function muWindowSetTitle(win: number, title: string): number;
+declare function muWindowSetMinSize(win: number, w: number, h: number): number;
+declare function muWindowMinWidth(win: number): number;
+declare function muWindowMinHeight(win: number): number;
+declare function muWindowSetSize(win: number, w: number, h: number): number;
 declare function muWindowRaise(win: number): number;
 declare function muWindowHide(win: number): number;
 declare function muWindowShow(win: number): number;
@@ -224,6 +230,19 @@ export function windowClosePush(win: number): void {
 }
 
 export function init(): void { check(muInit(), "init"); }
+/** The name the desktop knows the app by (Wayland app_id, X11 WM_CLASS).
+ *  Only before `init`; a SDL_APP_ID in the environment wins over it. */
+export function setAppId(id: string): void { check(muSetAppId(id), "set app id"); }
+/** The app id SDL will give the desktop; empty when none was set. */
+export function appId(): string {
+  const bytes: number[] = [];
+  for (let i = 0; ; i++) {
+    const b = muAppIdByte(i);
+    if (b < 0) break;
+    bytes.push(b);
+  }
+  return decodeUtf8(bytes);
+}
 export function quit(): void { muQuit(); }
 
 /** `transparent` opens a see-through window: wherever its paint is translucent
@@ -237,6 +256,17 @@ export function windowWidth(win: number): number { return check(muWindowWidth(wi
 export function windowHeight(win: number): number { return check(muWindowHeight(win), "window height"); }
 export function windowScale(win: number): number { return check(muWindowScaleX1000(win), "window scale") / 1000; }
 export function windowSetTitle(win: number, title: string): void { check(muWindowSetTitle(win, title), "set title"); }
+/** The smallest the user may make the window, in logical pixels; 0 for none. */
+export function windowSetMinSize(win: number, w: number, h: number): void {
+  check(muWindowSetMinSize(win, w, h), "set minimum size");
+}
+export function windowMinWidth(win: number): number { return check(muWindowMinWidth(win), "window minimum width"); }
+export function windowMinHeight(win: number): number { return check(muWindowMinHeight(win), "window minimum height"); }
+/** Test hook: resize the window as a compositor would; SDL keeps it within
+ *  the minimum, and the resize reaches the app as an event. */
+export function windowSetSize(win: number, w: number, h: number): void {
+  check(muWindowSetSize(win, w, h), "set window size");
+}
 /** Ask the desktop to raise and focus a window. Policy may refuse the request,
  *  so notification activation treats false as recoverable. */
 export function windowRaise(win: number): boolean { return muWindowRaise(win) >= 0; }

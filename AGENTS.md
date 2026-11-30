@@ -43,6 +43,18 @@ fix the line.
 - Nothing that needs a JavaScript engine at runtime (`eval`).
   `node:fs`, `process.env`, classes and closures are fine.
 
+## Window settings and controls worth knowing
+
+- `Config.minWidth` / `Config.minHeight` set the smallest window the user can
+  resize to (0 means no limit). `Config.appId` names the app to the desktop
+  (Wayland app_id, X11 WM_CLASS, matched by `StartupWMClass`), so the launch
+  script need not export `SDL_APP_ID`.
+- `<button disabled={busy}>` greys a button out (half its colours) and makes
+  it inert: no click, press, Return, hover, hand cursor or Tab stop. Keep the
+  `onClick`; it is simply not called.
+- `minHeight` / `minWidth` on a box count in its parent's size, so siblings
+  after the parent never overlap it.
+
 ## The loop
 
 Build, run headless, drive it, look at the frame:

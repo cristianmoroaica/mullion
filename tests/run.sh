@@ -105,6 +105,18 @@ echo "canvas"
 bash tests/canvas.sh || status=1
 
 echo
+echo "window"
+bash tests/window.sh || status=1
+
+echo
+echo "minheight"
+bash tests/minheight.sh || status=1
+
+echo
+echo "disabled"
+bash tests/disabled.sh || status=1
+
+echo
 echo "media"
 ./tests/media.sh || status=1
 
