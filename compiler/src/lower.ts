@@ -27,7 +27,7 @@ function isElementType(name: ts.EntityName): boolean {
 
 /** Runtime helpers the generated module may need; only the used ones are imported. */
 const ELEMENT_HELPERS = new Set([
-  "box", "scroll", "text", "button", "input", "inputSubmit", "spacer", "image", "imageOnError", "video", "loopVideo", "popover", "styleOf", "kids",
+  "box", "scroll", "text", "button", "input", "inputSubmit", "spacer", "image", "imageOnError", "video", "loopVideo", "popover", "modal", "styleOf", "kids",
   "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle", "richText", "contextBox", "noSpans"
 ]);
 const DOM_HELPERS = new Set(["rgb", "rgba", "hexColor"]);
@@ -389,6 +389,13 @@ export class Lowerer {
          this.requireString(a.get("anchor"), open, "anchor"),
          this.attrValue(a.get("place")) ?? f.createStringLiteral("below"),
          this.attrValue(a.get("edge")) ?? f.createStringLiteral("start"),
+         this.childrenExpr(children),
+         this.requireString(a.get("onDismiss"), open, "onDismiss handler")]);
+    }
+    if (tag === "modal") {
+      return f.createCallExpression(this.useElement("modal"), undefined,
+        [style, this.requireString(a.get("key"), open, "key"),
+         this.attrValue(a.get("scrim")) ?? f.createStringLiteral("#00000080"),
          this.childrenExpr(children),
          this.requireString(a.get("onDismiss"), open, "onDismiss handler")]);
     }

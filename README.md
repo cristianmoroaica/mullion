@@ -265,7 +265,7 @@ focus and visibility; see [Tray and window lifecycle](#tray-and-window-lifecycle
 
 The amendments to TSX, all enforced by `tsc` at author time:
 
-- `button`, `field`, `scroll` and `popover` **must** carry a `key`. The arena is
+- `button`, `field`, `scroll`, `popover` and `modal` **must** carry a `key`. The arena is
   rebuilt every frame; without a key the runtime cannot tell that the button you
   pressed is the button you released over, or which list kept its scroll offset.
   A `box` with `onClick`, or `text` that is `selectable`, should have one for
@@ -300,6 +300,7 @@ anything that needs a JavaScript engine at runtime, such as `eval`.
 | `image` | a PNG, JPEG, GIF or WebP from disk | `src`, `onError` |
 | `video` | a player's picture, or a silent looping clip | `player` or `src` |
 | `popover` | a floating menu or picker next to an anchor | `anchor`, `place`, `edge`, `onDismiss` |
+| `modal` | a dialog centred over the dimmed window | `onDismiss` (required), `scrim` |
 
 The full prop types, with their documentation, are in `runtime/jsx.d.ts`.
 
@@ -748,6 +749,36 @@ whatever route, focus returns to the anchor.
 `tests/popover.sh` drives all of this, including a menu opened near each edge
 of the window, and `apps/messages` is a small timeline with a per-message
 overflow menu.
+
+### Modals
+
+A `<modal>` is a question that needs an answer before anything else: a confirm
+dialog. It floats in the middle of the window at its content size, above
+everything including popovers, and the rest of the window is dimmed by its
+`scrim`, a `#rrggbbaa` colour (`#00000080` unless given):
+
+```tsx
+{state.confirmDelete
+  ? [<modal key="confirm-delete" onDismiss={() => { state.confirmDelete = false; }}
+            style={{ padding: 16, gap: 12, background: "#ffffff", radius: 8 }}>
+       <text>Delete the row?</text>
+       <row style={{ gap: 8 }}>
+         <button key="no" onClick={() => { state.confirmDelete = false; }}>Cancel</button>
+         <button key="yes" onClick={deleteRow}>Delete</button>
+       </row>
+     </modal>]
+  : []}
+```
+
+As with a popover, whether it is open is the app's state. While it is open
+nothing outside it takes the pointer or the keyboard: a press on the dimmed
+window, or Escape, calls `onDismiss` once and reaches nothing else, and the
+pointer hovers and scrolls nothing outside it. When it opens, its first
+focusable child takes the keyboard and Tab and Shift-Tab cycle through its
+controls; when it closes, focus goes back to what had it before it opened. A
+popover opened inside a modal works as anywhere else, above the modal; Escape
+closes the popover first and the modal with the next press.
+`tests/modal.sh` drives it.
 
 ## Testing
 

@@ -29,7 +29,7 @@ function render(): number {
 Breaking one of these is a build error, not a runtime surprise. Read the error,
 fix the line.
 
-- `button`, `field`, `scroll` and `popover` need a `key`, and so should a `box`
+- `button`, `field`, `scroll`, `popover` and `modal` need a `key`, and so should a `box`
   with `onClick` or a `selectable` `text`.
 - `text` has exactly one string child. Build the string first
   (`"a" + String(n)`); use `spans` for colours along it.

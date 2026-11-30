@@ -208,6 +208,22 @@ interface PopoverProps extends BaseProps {
   children?: MullionElement | MullionElement[] | (MullionElement | MullionElement[])[];
 }
 
+/** A question that needs an answer: floated in the middle of the window, above
+ *  everything, with the rest of the window dimmed by `scrim`. While it is
+ *  open nothing outside it takes the pointer or the keyboard. Whether it is
+ *  open is the app's state: render it while open, and close it in
+ *  `onDismiss`, which the runtime calls for Escape and for a press on the
+ *  dimmed window. Its first focusable child takes the keyboard when it
+ *  opens, Tab and Shift-Tab stay inside it, and focus goes back to what had
+ *  it before once it closes. */
+interface ModalProps extends BaseProps {
+  key: string;
+  /** What dims the window beneath it, "#rrggbbaa". Defaults to "#00000080". */
+  scrim?: string;
+  onDismiss: () => void;
+  children?: MullionElement | MullionElement[] | (MullionElement | MullionElement[])[];
+}
+
 declare namespace JSX {
   type Element = MullionElement;
   interface ElementChildrenAttribute { children: {} }
@@ -223,5 +239,6 @@ declare namespace JSX {
     image: ImageProps;
     video: VideoProps;
     popover: PopoverProps;
+    modal: ModalProps;
   }
 }

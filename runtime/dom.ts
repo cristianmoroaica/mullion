@@ -20,6 +20,12 @@ export const TAG_SPACER = 5;
 export const TAG_IMAGE = 6;
 export const TAG_VIDEO = 7;
 export const TAG_POPOVER = 9;
+export const TAG_MODAL = 10;
+
+/** Popovers and modals are placed against the window, not where their parent
+ *  would put them: hit testing, paint and focus treat each as a boundary, and
+ *  no scroll view above one moves what is inside it. */
+export function floats(tag: number): boolean { return tag === TAG_POPOVER || tag === TAG_MODAL; }
 
 export const DIR_COLUMN = 0;
 export const DIR_ROW = 1;
@@ -229,6 +235,9 @@ export class Node {
   onDismiss: number = -1;   // index into Tree.dismissHandlers
   detached: boolean = false;
   dismissed: boolean = false;
+  /** For TAG_MODAL: what is painted over the whole window beneath it. It
+   *  shares `onDismiss` and `dismissed` with the popover. */
+  scrim: Color = TRANSPARENT;
 
   constructor(tag: number, style: Style) {
     this.tag = tag;

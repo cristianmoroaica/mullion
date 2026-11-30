@@ -79,6 +79,10 @@ echo "popover"
 bash tests/popover.sh || status=1
 
 echo
+echo "modal"
+bash tests/modal.sh || status=1
+
+echo
 echo "richtext"
 bash tests/richtext.sh || status=1
 echo "paste"

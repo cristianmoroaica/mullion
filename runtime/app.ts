@@ -16,7 +16,7 @@
 // it at top level runs first. When the last window closes, the process exits,
 // even if a server is still listening.
 
-import { Color, Node, TAG_SCROLL, Tree, rgb } from "./dom.js";
+import { Color, Node, TAG_SCROLL, Tree, floats, rgb } from "./dom.js";
 import {
   CARET_END,
   Dispatch,
@@ -637,6 +637,8 @@ function drivePointY(t: Tree, arg: string): number {
   let up = node.parent;
   while (up >= 0) {
     const parent = t.node(up);
+    // A popover or a modal is placed against the window.
+    if (floats(parent.tag)) break;
     if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
     up = parent.parent;
   }

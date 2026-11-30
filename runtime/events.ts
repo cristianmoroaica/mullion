@@ -9,7 +9,7 @@
 // rebuilt from scratch on every render — an index would point at a different
 // node one frame later.
 
-import { DIR_ROW, Node, TAG_INPUT, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree } from "./dom.js";
+import { DIR_ROW, Node, TAG_INPUT, TAG_MODAL, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree, floats } from "./dom.js";
 import { CURSOR_DEFAULT, CURSOR_POINTER, clipboardGet, clipboardSet, setCursor } from "./native.js";
 import { lineHeight, width } from "./fonts.js";
 import { fieldRows, lineLeft, trimEnd } from "./layout.js";
@@ -47,6 +47,11 @@ export class Input {
   /** The caret `scrollLine` was last settled for. The view follows the caret
    *  only when the caret moves, so the wheel can look elsewhere meanwhile. */
   scrollCaret: number = -1;
+
+  /** For each open modal, by key, the key that had the keyboard just before
+   *  it opened: where focus goes back to when it closes. */
+  modalKeys: string[] = [];
+  modalReturns: string[] = [];
 }
 
 /** The text a caret and a selection index into. A field's is its value even
@@ -114,24 +119,56 @@ export function hitTest(t: Tree, id: number, px: number, py: number, offsetY: nu
   const kids = node.children;
   // Later siblings paint on top, so search back to front.
   for (let i = kids.length - 1; i >= 0; i--) {
-    // A popover is not where its parent put it; hitTop tests it on its own.
-    if (t.node(kids[i]!).tag === TAG_POPOVER) continue;
+    // A popover or a modal is not where its parent put it; hitTop tests it
+    // on its own.
+    if (floats(t.node(kids[i]!).tag)) continue;
     const hit = hitTest(t, kids[i]!, px, py, childOffset);
     if (hit >= 0) return hit;
   }
   return id;
 }
 
+/** What `hitTop` answers for a point on the scrim of an open modal: outside
+ *  it, where the rest of the window cannot be reached. */
+export const HIT_SCRIM = -2;
+
+/** The modal `id` sits in, through any popover inside it, or -1. */
+export function modalOf(t: Tree, id: number): number {
+  let cur = id;
+  while (cur >= 0) {
+    if (t.node(cur).tag === TAG_MODAL) return cur;
+    cur = t.node(cur).parent;
+  }
+  return -1;
+}
+
+/** The open modal on top of the others, the last in tree order, or -1. */
+export function topModal(t: Tree): number {
+  for (let i = t.nodes.length - 1; i >= 0; i--) {
+    const n = t.nodes[i]!;
+    if (n.tag === TAG_MODAL && !n.dismissed) return i;
+  }
+  return -1;
+}
+
 /** Hit test the whole window: open popovers first, the most recent on top,
  *  then the tree beneath them. Nothing under a popover can be reached through
- *  it, which is what makes an open menu safe to click around. */
+ *  it, which is what makes an open menu safe to click around. With a modal
+ *  open only it and the popovers opened inside it can be hit; anywhere else
+ *  is its scrim. */
 export function hitTop(t: Tree, px: number, py: number): number {
   if (t.root < 0) return -1;
+  const modal = topModal(t);
   for (let i = t.nodes.length - 1; i >= 0; i--) {
     const n = t.nodes[i]!;
     if (n.tag !== TAG_POPOVER || n.dismissed) continue;
+    if (modal >= 0 && modalOf(t, i) < 0) continue;
     const hit = hitTest(t, i, px, py, 0);
     if (hit >= 0) return hit;
+  }
+  if (modal >= 0) {
+    const hit = hitTest(t, modal, px, py, 0);
+    return hit >= 0 ? hit : HIT_SCRIM;
   }
   return hitTest(t, t.root, px, py, 0);
 }
@@ -151,9 +188,9 @@ function clickableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
     if (t.node(cur).onClick >= 0) return cur;
-    // A popover is a boundary: a press inside it never reaches the row it
-    // was declared in.
-    if (t.node(cur).tag === TAG_POPOVER) return -1;
+    // A popover or a modal is a boundary: a press inside it never reaches
+    // the row it was declared in.
+    if (floats(t.node(cur).tag)) return -1;
     cur = t.node(cur).parent;
   }
   return -1;
@@ -166,7 +203,7 @@ function focusableAncestor(t: Tree, id: number): number {
   while (cur >= 0) {
     const node = t.node(cur);
     if (node.onClick >= 0 || node.onInput >= 0 || node.selectable) return cur;
-    if (node.tag === TAG_POPOVER) return -1;
+    if (floats(node.tag)) return -1;
     cur = node.parent;
   }
   return -1;
@@ -176,7 +213,7 @@ function scrollableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
     if (t.node(cur).tag === TAG_SCROLL) return cur;
-    if (t.node(cur).tag === TAG_POPOVER) return -1;
+    if (floats(t.node(cur).tag)) return -1;
     cur = t.node(cur).parent;
   }
   return -1;
@@ -245,6 +282,18 @@ export function dismissPopovers(t: Tree, out: Dispatch): boolean {
   }
   if (any) out.redraw = true;
   return any;
+}
+
+/** Close the topmost open modal through its handler, once. False when no
+ *  modal is open. */
+export function dismissModal(t: Tree, out: Dispatch): boolean {
+  const id = topModal(t);
+  if (id < 0) return false;
+  const n = t.node(id);
+  n.dismissed = true;
+  if (n.onDismiss >= 0) t.dismissHandlers[n.onDismiss]!();
+  out.redraw = true;
+  return true;
 }
 
 /** Nearest character boundary to `x` within a text-bearing node.
@@ -335,13 +384,7 @@ function caretFromPoint(t: Tree, io: Input, id: number, x: number, y: number): n
   if (node.tag !== TAG_INPUT) return caretFromX(node, x);
   if (node.value.length === 0 || node.lines.length === 0) return 0;
   const s = node.style;
-  let scrolled = 0;
-  let up = node.parent;
-  while (up >= 0) {
-    const parent = t.node(up);
-    if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
-    up = parent.parent;
-  }
+  const scrolled = scrolledAbove(t, node);
   const rows = fieldRows(node);
   const lh = lineHeight(s.fontSize, s.bold);
   let top = node.y - scrolled + s.padTop;
@@ -369,12 +412,15 @@ function fieldLineMove(node: Node, caret: number, down: boolean): number {
   return fieldOffsetAt(node, down ? line + 1 : line - 1, x);
 }
 
-/** How far the views around `n` are scrolled, which moves it up the window. */
+/** How far the views around `n` are scrolled, which moves it up the window.
+ *  Inside a popover or a modal only the views inside it count: it is placed
+ *  against the window, whatever scrolls around where it was declared. */
 function scrolledAbove(t: Tree, n: Node): number {
   let scrolled = 0;
   let up = n.parent;
   while (up >= 0) {
     const parent = t.node(up);
+    if (floats(parent.tag)) break;
     if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
     up = parent.parent;
   }
@@ -443,6 +489,14 @@ export function mouseDown(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
     io.selecting = false;
     return;
   }
+  // A press on a modal's scrim closes it and reaches nothing else.
+  if (hit === HIT_SCRIM) {
+    io.pressedKey = "";
+    io.pressedSpan = -1;
+    io.selecting = false;
+    dismissModal(t, out);
+    return;
+  }
   const focusTarget = hit >= 0 ? focusableAncestor(t, hit) : -1;
   if (focusTarget < 0) {
     if (io.focusKey.length > 0) { io.focusKey = ""; out.redraw = true; }
@@ -483,11 +537,12 @@ export function contextPress(t: Tree, io: Input, out: Dispatch, x: number, y: nu
   io.pressedKey = "";
   io.pressedSpan = -1;
   io.selecting = false;
+  if (hit === HIT_SCRIM) { dismissModal(t, out); return; }
   let cur = hit;
   while (cur >= 0) {
     const h = t.node(cur).onContext;
     if (h >= 0) { t.contextHandlers[h]!(); out.redraw = true; return; }
-    if (t.node(cur).tag === TAG_POPOVER) return;
+    if (floats(t.node(cur).tag)) return;
     cur = t.node(cur).parent;
   }
 }
@@ -621,9 +676,36 @@ function popoverItems(t: Tree, pop: number): string[] {
   return order;
 }
 
+/** The nearest popover or modal `id` sits in, or -1. */
+function floatOf(t: Tree, id: number): number {
+  let cur = id;
+  while (cur >= 0) {
+    if (floats(t.node(cur).tag)) return cur;
+    cur = t.node(cur).parent;
+  }
+  return -1;
+}
+
+/** Focusable keyed nodes of modal `modal` itself, in document order: not
+ *  those in a popover opened inside it, which has its own order. */
+function modalItems(t: Tree, modal: number): string[] {
+  const order: string[] = [];
+  for (let i = 0; i < t.nodes.length; i++) {
+    const node = t.nodes[i]!;
+    if (!node.focusable || node.key.length === 0) continue;
+    if (floatOf(t, i) === modal) order.push(node.key);
+  }
+  return order;
+}
+
 /** Tab and the arrow keys stay inside an open menu and wrap around its ends. */
 function focusWithin(t: Tree, io: Input, pop: number, backwards: boolean): void {
-  const order = popoverItems(t, pop);
+  cycleFocus(io, popoverItems(t, pop), backwards);
+}
+
+/** Move focus one step through `order`, wrapping at its ends; from outside
+ *  it, forwards lands on the first and backwards on the last. */
+function cycleFocus(io: Input, order: string[], backwards: boolean): void {
   if (order.length === 0) return;
   let idx = -1;
   for (let i = 0; i < order.length; i++) if (order[i] === io.focusKey) idx = i;
@@ -641,6 +723,19 @@ function focusWithin(t: Tree, io: Input, pop: number, backwards: boolean): void 
 export function settlePopovers(from: Tree, to: Tree, io: Input): boolean {
   const was = io.focusKey;
   let fired = false;
+  // A modal that has just opened remembers what had the keyboard and takes
+  // it for its first control, or leaves nothing focused if it has none, so
+  // no key reaches the window behind it.
+  for (let i = 0; i < to.nodes.length; i++) {
+    const n = to.nodes[i]!;
+    if (n.tag !== TAG_MODAL || n.dismissed || n.key.length === 0) continue;
+    if (findByKey(from, n.key) >= 0) continue;
+    forgetModal(io, n.key);
+    io.modalKeys.push(n.key);
+    io.modalReturns.push(was);
+    const items = modalItems(to, i);
+    io.focusKey = items.length > 0 ? items[0]! : "";
+  }
   for (let i = 0; i < to.nodes.length; i++) {
     const n = to.nodes[i]!;
     if (n.tag !== TAG_POPOVER || n.dismissed) continue;
@@ -660,7 +755,33 @@ export function settlePopovers(from: Tree, to: Tree, io: Input): boolean {
     if (findByKey(to, io.focusKey) >= 0) continue;
     io.focusKey = findByKey(to, n.anchorKey) >= 0 ? n.anchorKey : "";
   }
+  // A modal that has gone gives the keyboard back to what had it before it
+  // opened, or to nothing if that is gone too -- unless focus has already
+  // moved out of the modal to something that is still there.
+  for (let i = 0; i < from.nodes.length; i++) {
+    const n = from.nodes[i]!;
+    if (n.tag !== TAG_MODAL || n.key.length === 0) continue;
+    if (findByKey(to, n.key) >= 0) continue;
+    const back = forgetModal(io, n.key);
+    const focused = findByKey(from, io.focusKey);
+    const moved = focused >= 0 && modalOf(from, focused) !== i && findByKey(to, io.focusKey) >= 0;
+    if (moved) continue;
+    io.focusKey = findByKey(to, back) >= 0 ? back : "";
+  }
   return fired || io.focusKey !== was;
+}
+
+/** Drop what was remembered for the modal keyed `key`, returning the key
+ *  that had focus before it opened ("" if none was remembered). */
+function forgetModal(io: Input, key: string): string {
+  for (let i = 0; i < io.modalKeys.length; i++) {
+    if (io.modalKeys[i] !== key) continue;
+    const back = io.modalReturns[i]!;
+    io.modalKeys.splice(i, 1);
+    io.modalReturns.splice(i, 1);
+    return back;
+  }
+  return "";
 }
 
 /** Clamp the caret and anchor into a value that may have changed under them --
@@ -702,12 +823,24 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
   // Tab and the arrows walk its items and Return picks the focused one, which
   // the ordinary path below already does.
   if (key === KEY_ESCAPE && dismissPopovers(t, out)) return;
+  // With no menu open, Escape closes the modal on top.
+  if (key === KEY_ESCAPE && dismissModal(t, out)) return;
+  const modal = topModal(t);
   const within = popoverAncestor(t, findByKey(t, io.focusKey));
-  if (within >= 0 && (key === KEY_TAB || key === KEY_UP || key === KEY_DOWN)) {
+  if (within >= 0 && (modal < 0 || modalOf(t, within) === modal) &&
+      (key === KEY_TAB || key === KEY_UP || key === KEY_DOWN)) {
     focusWithin(t, io, within, key === KEY_UP || (key === KEY_TAB && (mods & MOD_SHIFT) !== 0));
     out.redraw = true;
     return;
   }
+  // A modal keeps the keyboard: Tab cycles its own controls, and no key
+  // reaches a control outside it.
+  if (modal >= 0 && key === KEY_TAB) {
+    cycleFocus(io, modalItems(t, modal), (mods & MOD_SHIFT) !== 0);
+    out.redraw = true;
+    return;
+  }
+  if (modal >= 0 && modalOf(t, findByKey(t, io.focusKey)) !== modal) return;
   if (key === KEY_TAB) {
     focusNext(t, io, (mods & MOD_SHIFT) !== 0);   // shift held
     out.redraw = true;
@@ -822,6 +955,8 @@ export function keyDown(t: Tree, io: Input, out: Dispatch, key: number, mods: nu
 export function textInput(t: Tree, io: Input, out: Dispatch, s: string): void {
   const focused = findByKey(t, io.focusKey);
   if (focused < 0) return;
+  const modal = topModal(t);
+  if (modal >= 0 && modalOf(t, focused) !== modal) return;
   const node = t.node(focused);
   if (node.onInput < 0) return;
   replaceSelection(t, io, out, node, s);

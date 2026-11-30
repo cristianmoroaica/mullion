@@ -16,15 +16,17 @@ import {
   TAG_BUTTON,
   TAG_IMAGE,
   TAG_INPUT,
+  TAG_MODAL,
   TAG_POPOVER,
   TAG_SCROLL,
   TAG_TEXT,
   TAG_VIDEO,
   Node,
-  Tree
+  Tree,
+  floats
 } from "./dom.js";
 import {
-  caretText, fieldFirstLine, fieldLineOf, hasSelection, input, selEnd, selStart
+  caretText, fieldFirstLine, fieldLineOf, hasSelection, input, modalOf, selEnd, selStart
 } from "./events.js";
 import { fieldRows, lineLeft, trimEnd } from "./layout.js";
 import { get, lineHeight, width } from "./fonts.js";
@@ -273,9 +275,9 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
     order = sorted;
   }
   for (let i = 0; i < order.length; i++) {
-    // Popovers are painted by paint() after the whole tree, above everything
-    // and clear of any clip on the way down to them.
-    if (t.node(order[i]!).tag === TAG_POPOVER) continue;
+    // Popovers and modals are painted by paint() after the whole tree, above
+    // everything and clear of any clip on the way down to them.
+    if (floats(t.node(order[i]!).tag)) continue;
     paintNode(t, win, order[i]!, childOffset, childClip, a);
   }
 
@@ -295,13 +297,30 @@ export function paint(t: Tree, win: number, w: number, h: number, bg: Color, swa
   clear(win, bg.r, bg.g, bg.b, bg.a);
   if (t.root >= 0) paintNode(t, win, t.root, 0, new ClipRect(0, 0, w, h), 1);
   clipClear(win);
+  // The layers above the tree: popovers outside any modal, then each open
+  // modal on its scrim, in tree order, then the popovers opened inside one.
+  paintPopovers(t, win, w, h, false);
+  for (let i = 0; i < t.nodes.length; i++) {
+    const n = t.nodes[i]!;
+    if (n.tag !== TAG_MODAL || n.dismissed) continue;
+    const c = n.scrim;
+    if (c.a > 0) fillRect(win, 0, 0, w, h, c.r, c.g, c.b, c.a);
+    paintNode(t, win, i, 0, new ClipRect(0, 0, w, h), 1);
+    clipClear(win);
+  }
+  paintPopovers(t, win, w, h, true);
+  if (swap) present(win);
+}
+
+/** The open popovers that sit inside a modal, or those that do not. */
+function paintPopovers(t: Tree, win: number, w: number, h: number, inModal: boolean): void {
   for (let i = 0; i < t.nodes.length; i++) {
     const n = t.nodes[i]!;
     if (n.tag !== TAG_POPOVER || n.dismissed) continue;
+    if ((modalOf(t, i) >= 0) !== inModal) continue;
     paintNode(t, win, i, 0, new ClipRect(0, 0, w, h), 1);
+    clipClear(win);
   }
-  clipClear(win);
-  if (swap) present(win);
 }
 
 /** A text with spans and a selection: per line, the spans' backgrounds, then

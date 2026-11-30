@@ -15,7 +15,7 @@ import {
   DIR_ROW, JUSTIFY_BETWEEN, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_START,
   FIT_CONTAIN, FIT_COVER, FIT_FILL,
   POS_ABSOLUTE, POS_STATIC,
-  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT,
+  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_MODAL, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT,
   TextSpan, Tree, hexColor
 } from "./dom.js";
 import {
@@ -84,6 +84,23 @@ export function popover(style: Style, key: string, anchor: string, place: string
   n.anchorKey = anchor;
   n.place = place === "above" ? 1 : 0;
   n.edge = edge === "end" ? 1 : 0;
+  attach(id, key, children);
+  t.onDismiss(id, onDismiss);
+  return id;
+}
+
+/** A question that needs an answer before anything else: floated in the
+ *  middle of the window at its content size, above everything including
+ *  popovers, with `scrim` (a "#rrggbbaa" colour) painted over the rest of
+ *  the window. While it is open nothing outside it takes the pointer or the
+ *  keyboard. Like a popover it is open while the app renders it, and
+ *  `onDismiss` is called for Escape or a press on the scrim. */
+export function modal(style: Style, key: string, scrim: string, children: number[],
+                      onDismiss: () => void): number {
+  const t = current;
+  style.position = POS_ABSOLUTE;
+  const id = t.create(TAG_MODAL, style);
+  t.node(id).scrim = hexColor(scrim);
   attach(id, key, children);
   t.onDismiss(id, onDismiss);
   return id;

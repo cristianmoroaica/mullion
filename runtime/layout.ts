@@ -23,11 +23,13 @@ import {
   JUSTIFY_END,
   TAG_BUTTON,
   TAG_INPUT,
+  TAG_MODAL,
   TAG_POPOVER,
   TAG_SCROLL,
   TAG_TEXT,
   Node,
-  Tree
+  Tree,
+  floats
 } from "./dom.js";
 import { lineHeight, width } from "./fonts.js";
 
@@ -806,6 +808,7 @@ function placePopovers(t: Tree, w: number, h: number): void {
     let cur = a.parent;
     while (cur >= 0) {
       const p = t.nodes[cur]!;
+      if (floats(p.tag)) break;
       if (p.tag === TAG_SCROLL) total += p.scrollY;
       cur = p.parent;
     }
@@ -819,6 +822,7 @@ function placePopovers(t: Tree, w: number, h: number): void {
     cur = a.parent;
     while (cur >= 0) {
       const p = t.nodes[cur]!;
+      if (floats(p.tag)) break;
       const ps = p.style;
       if (p.tag === TAG_SCROLL) below += p.scrollY;
       if (p.tag === TAG_SCROLL || ps.clip) {
@@ -864,6 +868,25 @@ function placePopovers(t: Tree, w: number, h: number): void {
   }
 }
 
+/** Centre every modal in the window at its content size, no larger than the
+ *  window. Runs before the popovers are placed, so a menu opened from a
+ *  button in a modal is placed against where the modal really is. */
+function placeModals(t: Tree, w: number, h: number): void {
+  for (let id = 0; id < t.nodes.length; id++) {
+    const n = t.nodes[id]!;
+    if (n.tag !== TAG_MODAL) continue;
+    const s = n.style;
+    let mw = s.width !== AUTO ? s.width : n.contentW + s.padLeft + s.padRight;
+    if (mw < s.minWidth) mw = s.minWidth;
+    if (mw > w) mw = w;
+    measure(t, id, mw, h, true);
+    let mh = s.height !== AUTO ? s.height : n.contentH + s.padTop + s.padBottom;
+    if (mh < s.minHeight) mh = s.minHeight;
+    if (mh > h) mh = h;
+    arrange(t, id, Math.floor((w - mw) / 2), Math.floor((h - mh) / 2), mw, mh);
+  }
+}
+
 /** `previous` is accepted for callers written when wraps were carried over
  *  from the last frame's tree; the text cache above has replaced that. */
 export function layout(t: Tree, w: number, h: number, previous: Tree | null = null): void {
@@ -871,5 +894,6 @@ export function layout(t: Tree, w: number, h: number, previous: Tree | null = nu
   ageTextCaches();
   measure(t, t.root, w, h);
   arrange(t, t.root, 0, 0, w, h);
+  placeModals(t, w, h);
   placePopovers(t, w, h);
 }
