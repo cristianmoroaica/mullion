@@ -153,7 +153,7 @@ Electron side runs `bench/electron-tasks/` under `/usr/lib/electron43/electron`
 ### Requirements
 
 - **Linux** with a Wayland or X11 desktop.
-- **Node.js** and npm (developed on Node 25). Node runs the compiler only;
+- **Node.js** and npm. Node runs the compiler only;
   built apps do not need it.
 - **clang** and `pkg-config`.
 - **Development packages** for the libraries the native shim links. These are
@@ -328,7 +328,10 @@ Between turns the loop sleeps. It wakes when the display has input, when a
 timer or a request's deadline comes due, when one of Mullion's native workers
 (a request, a socket, a player, a recording) has news, or when `invalidate()`
 is called. The workers are not polled; with nothing armed the loop wakes
-four times a second, finds nothing to do and sleeps again.
+four times a second, finds nothing to do and sleeps again. On X11 the waker
+watches the display socket, so events Xlib has already read off it into its
+own queue do not wake the loop: they can wait up to that quarter-second
+floor.
 
 The process ends with its UI. When the last window has closed and no tray is
 left, the loop closes Mullion's sockets, timers, trays and windows, runs the
@@ -505,7 +508,10 @@ is dictated by scriptc's FFI ABI rather than by preference:
   table** — a stale handle is rejected, not silently aliased to whatever now
   occupies that slot;
 - string parameters arrive as `(const uint8_t *, size_t)` borrowed for the call;
-- callbacks are call-scoped, so events are **pulled** by the loop, never pushed.
+- callbacks are call-scoped, with one exception: the waker's callback is
+  retained, and scriptc runs it later on the event loop when the waker
+  thread fires. That wake only ends the loop's sleep; the events themselves
+  are still **pulled** by the loop.
 
 When nothing is happening the loop sleeps in scriptc's event loop, and a
 native waker thread ends the sleep when the display connection has input or a
@@ -983,7 +989,7 @@ formatCurrency(1234.5, "USD", { locale: "en-US" });                     // "$1,2
 formatDate(when, { locale: "ro-RO", style: "date" });                   // "29.11.2026"
 formatDate(when, { locale: "ro-RO", style: "datetime" });               // "29.11.2026, 14:05:00"
 formatDate(when, { locale: "ro-RO", style: "monthYear" });              // "noiembrie 2026"
-formatDate(when, { locale: "en-US", style: "datetime" });               // "11/29/2026, 2:05:00 PM"
+formatDate(when, { locale: "en-US", style: "datetime" });               // "11/29/2026, 2:05:00 PM"
 ```
 
 - `formatNumber(value, opts)` is `Intl.NumberFormat(locale, opts)`, with

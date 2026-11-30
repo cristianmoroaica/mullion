@@ -15,6 +15,7 @@
 
 import { nowMs } from "./native.js";
 import { quietMark, spokeSince } from "./quiet.js";
+import { kick } from "./sleep.js";
 
 const KIND_TIMEOUT = 0;
 const KIND_INTERVAL = 1;
@@ -27,11 +28,15 @@ class Entry {
   every: number = 0;
   fn: (t: number) => void;
   live: boolean = true;
+  /** Set by cancel(), which a spent one-shot (already not live) can also get. */
+  cancelled: boolean = false;
   constructor(fn: (t: number) => void) { this.fn = fn; }
 }
 
 const entries: Entry[] = [];
 let nextId = 1;
+/** The entry whose callback tick() is running, or null outside one. */
+let running: Entry | null = null;
 
 function add(kind: number, delayMs: number, every: number, fn: (t: number) => void): number {
   const e = new Entry(fn);
@@ -40,6 +45,10 @@ function add(kind: number, delayMs: number, every: number, fn: (t: number) => vo
   e.due = nowMs() + delayMs;
   e.every = every;
   entries.push(e);
+  // Armed from a node: callback while the loop sleeps, it must not wait for
+  // the idle floor; the loop recomputes its deadline. Inside a turn there is
+  // no sleep pending and this is a null check.
+  kick();
   return e.id;
 }
 
@@ -67,7 +76,7 @@ export function cancel(id: number): void {
   for (let i = 0; i < entries.length; i++) {
     // No early return: inside a tick an animation's spent frame and its
     // re-armed next frame share one id until the spent one is swept.
-    if (entries[i]!.id === id) entries[i]!.live = false;
+    if (entries[i]!.id === id) { entries[i]!.live = false; entries[i]!.cancelled = true; }
   }
 }
 
@@ -113,7 +122,9 @@ export function tick(): boolean {
     if (e.kind === KIND_INTERVAL) e.due = e.due + e.every;
     else e.live = false;
     const mark = quietMark();
+    running = e;
     e.fn(now);
+    running = null;
     ran = true;
     if (spokeSince(mark)) spoke = true;
   }
@@ -158,7 +169,11 @@ export function animate(from: number, to: number, durationMs: number, easing: nu
     let p = (t - started) / span;
     if (p < 0) p = 0;
     if (p >= 1) {
+      // This frame's entry is spent, so only its flag shows a cancel(handle)
+      // made inside the final onUpdate.
+      const self = running;
       onUpdate(to);
+      if (self !== null && self.cancelled) return;
       onDone();
       return;
     }

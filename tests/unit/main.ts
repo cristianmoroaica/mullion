@@ -57,6 +57,19 @@ function testAnimateCancel(): void {
   tickTimers();
   ok("animate: cancel from its own onUpdate stops it", selfSteps === 1);
   clearTimers();
+  // A cancel from inside the final onUpdate (the one that lands on `to`)
+  // keeps onDone from running, as the README promises.
+  let landed = false;
+  let lastDone = 0;
+  let last = 0;
+  last = animate(0, 1, 2, 0, (v: number) => {
+    if (v === 1) { landed = true; cancelTimer(last); }
+  }, () => { lastDone++; });
+  for (let i = 0; i < 10000000 && !landed; i++) tickTimers();
+  tickTimers();
+  ok("animate: reached its final frame", landed);
+  ok("animate: cancel in the final onUpdate skips onDone", lastDone === 0);
+  clearTimers();
 }
 
 function ok(name: string, cond: boolean): void {
