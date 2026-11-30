@@ -175,7 +175,7 @@ interface SpacerProps {
   grow?: number;
 }
 
-/** A picture decoded from disk. PNG and JPEG only.
+/** A picture decoded from disk.
  *
  *  Decoding is cached by `src` for the process lifetime, so the same path in
  *  many rows costs one decode and one upload. With no width or height given the
@@ -229,7 +229,8 @@ interface PopoverProps extends BaseProps {
  *  `onDismiss`, which the runtime calls for Escape and for a press on the
  *  dimmed window. Its first focusable child takes the keyboard when it
  *  opens, Tab and Shift-Tab stay inside it, and focus goes back to what had
- *  it before once it closes. */
+ *  it before once it closes. A modal declared inside another opens on top of
+ *  it. */
 interface ModalProps extends BaseProps {
   key: string;
   /** What dims the window beneath it, "#rrggbbaa". Defaults to "#00000080". */
@@ -239,12 +240,14 @@ interface ModalProps extends BaseProps {
 }
 
 /** A box the app draws into with a small path API: wedges, rings, lines and
- *  text, antialiased, in the canvas's own logical pixels. `draw` runs every
+ *  text, antialiased, in the canvas's own logical pixels. It lays out like a
+ *  box with no children, so give it a width and a height. `draw` runs every
  *  time the canvas is painted and is clipped to its box. `onPointer` hears
  *  the pointer over it at canvas-local coordinates, and once with `inside`
  *  false when it leaves; `onClick` hears a click on it, at where it landed.
- *  Padding and border do not move the coordinates: (0, 0) is the box's top
- *  left. */
+ *  Both repaint. Padding and border do not move the coordinates: (0, 0) is
+ *  the box's top left. With `onClick` the hand cursor shows over the whole
+ *  box, not only over what was drawn; a canvas is never a Tab stop. */
 interface CanvasProps extends BaseProps {
   key: string;
   draw: (g: import("./graphics.js").Graphics) => void;

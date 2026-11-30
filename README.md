@@ -87,12 +87,12 @@ Mullion app or working on Mullion itself.
 - [Built for agents](#built-for-agents)
 - [What it costs](#what-it-costs)
 - [Getting started](#getting-started): requirements, toolchain, build, first app
-- [Writing an app](#writing-an-app): state and rendering, the dialect,
-  elements, styles, runtime modules
+- [Writing an app](#writing-an-app): state and rendering, the event loop and
+  `node:` modules, the dialect, elements, styles, runtime modules
 - [How it works](#how-it-works): the pipeline, why it is not React, the native
   boundary
 - [Capabilities](#capabilities): networking, files, notifications, tray,
-  images, media, recording, popovers
+  images, media, recording, popovers, modals, canvas, numbers and dates
 - [Testing](#testing): the suite, the scripted driver, environment variables
 - [Repository layout](#repository-layout)
 - [Example apps](#example-apps)
@@ -252,10 +252,10 @@ next to the entry file; both can be ignored. `npm link` in the checkout puts a
 
 An app is a `render()` function that returns an element tree, plus whatever
 state it keeps in ordinary variables and objects. `run(cfg, render)` opens the
-window and enters the loop. There is no `useState` and no setter: after any
+window and starts the loop. There is no `useState` and no setter: after any
 input event, timer, network or media callback, the runtime calls `render()`
 again and paints the result. Something that changes state from outside those
-paths calls `invalidate()`.
+paths, such as a `node:` callback, calls `invalidate()`.
 
 `Config` holds the window's `title`, `width` and `height` (logical pixels),
 `resizable`, `background`, and two settings for the desktop:
@@ -272,13 +272,88 @@ More windows come from `openWindow(cfg, render)`, each with its own render
 function. A `Win` can be hidden and shown, asked to close, and queried for
 focus and visibility; see [Tray and window lifecycle](#tray-and-window-lifecycle).
 
+### The event loop and `node:` modules
+
+`run(cfg, render, ready?)` sets the app id if `cfg.appId` names one, opens the
+first window, calls `ready` with its `Win`, paints the first frame and
+returns. The loop then runs inside scriptc's event loop, so code after `run()`
+runs once, after the first frame is on screen and before any input is handled.
+
+Because the loop shares scriptc's event loop, scriptc's Node-compatible
+modules work in an app: `node:child_process`, `node:http` servers, `node:fs`
+with `fs.watch`, `node:crypto`, `setTimeout` and `setInterval`, promises and
+`async` functions. Their callbacks run on the render thread while the windows
+are open, between turns of the loop. Mullion repaints after its own callbacks
+(input, `runtime/timers`, `http`, `ws`, files, media, recording,
+notifications) but not after a `node:` one, so a `node:` callback that
+changes what is shown calls `invalidate()`. That ends the loop's sleep at
+once and paints the next frame.
+
+```tsx
+import { Config, invalidate, run } from "../mullion/runtime/app.js";
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+
+let status = "idle";
+let reloads = 0;
+
+function tag(): void {
+  status = "tagging";
+  const child = spawn("claude", ["-p", "Tag these transactions"]);
+  child.on("exit", (code: number | null) => {
+    status = code === 0 ? "tagged" : "failed";
+    invalidate();                     // a node: callback asks for the repaint
+  });
+}
+
+fs.watch("budget.json", () => {        // another process rewrote the file
+  reloads++;
+  invalidate();
+});
+
+function render(): number {
+  return (
+    <box style={{ padding: 16, gap: 8 }}>
+      <text>{"Status: " + status + ", reloads: " + String(reloads)}</text>
+      <button key="tag" disabled={status === "tagging"} onClick={tag}>Auto-tag</button>
+    </box>
+  );
+}
+
+run(new Config(), render);
+console.log("window open");             // runs after the first frame
+```
+
+Between turns the loop sleeps. It wakes when the display has input, when a
+timer or a request's deadline comes due, when one of Mullion's native workers
+(a request, a socket, a player, a recording) has news, or when `invalidate()`
+is called. The workers are not polled; with nothing armed the loop wakes
+four times a second, finds nothing to do and sleeps again.
+
+The process ends with its UI. When the last window has closed and no tray is
+left, the loop closes Mullion's sockets, timers, trays and windows, runs the
+`process.on("exit")` listeners and exits with status 0, even with a server
+still listening or a file still watched. Work that must outlive the windows
+belongs in a process of its own.
+
+One gap: `Intl` compiles only for the default locale, `"en-US"` and `"en"`.
+Any other locale tag, such as `new Intl.NumberFormat("ro-RO")` or
+`toLocaleString("ro-RO")`, is a build error; format with
+[`runtime/format.ts`](#numbers-money-and-dates) instead.
+
+An app's own modules may be imported by their `.ts` name
+(`import { total } from "./budget.ts"`) as well as by `.js`, so a module that
+also runs under `node --test`, whose type stripping resolves only the `.ts`
+spelling, needs no second copy.
+
 ### The dialect
 
 The amendments to TSX, all enforced by `tsc` at author time:
 
-- `button`, `field`, `scroll`, `popover` and `modal` **must** carry a `key`. The arena is
-  rebuilt every frame; without a key the runtime cannot tell that the button you
-  pressed is the button you released over, or which list kept its scroll offset.
+- `button`, `field`, `scroll`, `popover`, `modal` and `canvas` **must** carry a
+  `key`. The arena is rebuilt every frame; without a key the runtime cannot
+  tell that the button you pressed is the button you released over, or which
+  list kept its scroll offset.
   A `box` with `onClick`, or `text` that is `selectable`, should have one for
   the same reason.
 - `text` takes **exactly one** string child. There is no inline markup: a text
@@ -312,6 +387,7 @@ anything that needs a JavaScript engine at runtime, such as `eval`.
 | `video` | a player's picture, or a silent looping clip | `player` or `src` |
 | `popover` | a floating menu or picker next to an anchor | `anchor`, `place`, `edge`, `onDismiss` |
 | `modal` | a dialog centred over the dimmed window | `onDismiss` (required), `scrim` |
+| `canvas` | a box the app draws shapes and text into | `draw` (required), `onPointer`, `onClick` |
 
 The full prop types, with their documentation, are in `runtime/jsx.d.ts`.
 
@@ -362,6 +438,8 @@ Apps import what they use from `runtime/`:
 |---|---|
 | `app` | `Config`, `run`, windows (`openWindow`, `hideWindow`, `activateWindow`, focus), `invalidate`, scrolling (`scrollToEnd`, `scrollToKey`, `scrollInfo`), `focusControl`, memory figures (`heapKb`, `privateKb`) |
 | `timers` | `setTimer`, `setInterval`, `onFrame`, `cancel`, `animate` with easing |
+| `graphics` | `Graphics`, the path API a `<canvas>` draws with |
+| `format` | numbers, currency and dates in `ro-RO` and `en-US` |
 | `fonts` | font faces and fallback chains (`useFaces`, `useFallbacks`), text measurement |
 | `http` | asynchronous HTTP/1.1 and HTTPS: `get`, `postJson`, `send` |
 | `ws` | WebSocket and secure WebSocket client |
@@ -370,6 +448,23 @@ Apps import what they use from `runtime/`:
 | `tray` | system tray icons and menus |
 | `media` | audio and video playback, waveforms, probing |
 | `recording` | microphone capture to WAV |
+
+`animate(from, to, ms, easing, onUpdate, onDone)` computes each value from the
+clock, so a slow frame shortens the animation rather than stretching it, and
+the last value is exactly `to`. It returns one handle for the whole animation:
+`cancel(handle)` stops it at any point, even from inside its own `onUpdate`,
+and `onDone` is then not called. To send a value somewhere new while it is
+still moving, cancel the old animation and start from where it got to:
+
+```tsx
+let shown = 0;          // the value on screen
+let tween = -1;         // the running animation, or -1
+
+function moveTo(target: number): void {
+  cancel(tween);        // stops the old one wherever it has got to
+  tween = animate(shown, target, 300, EASE_OUT, (v) => { shown = v; }, () => { tween = -1; });
+}
+```
 
 ## How it works
 
@@ -412,7 +507,9 @@ is dictated by scriptc's FFI ABI rather than by preference:
 - string parameters arrive as `(const uint8_t *, size_t)` borrowed for the call;
 - callbacks are call-scoped, so events are **pulled** by the loop, never pushed.
 
-The loop blocks in `SDL_WaitEventTimeout` when nothing is happening. Over a
+When nothing is happening the loop sleeps in scriptc's event loop, and a
+native waker thread ends the sleep when the display connection has input or a
+worker has news (see [The event loop](#the-event-loop-and-node-modules)). Over a
 twenty-second idle window that is 0.10% of one core against Electron's 0.15% —
 close enough that it is fairer to call idle cost a wash than a win. It is
 measured in `bench/measure.py` rather than asserted, and at a five-second window
@@ -468,8 +565,8 @@ path and is tinted with the text colour.
 Scalar-only returns mean a response body cannot come back through the FFI —
 pulling 200 KB one byte at a time would be 200,000 calls. The worker writes the
 body to a file and the script side reads it with `readFileSync`, which is one
-syscall whatever the size. And requests run on a worker thread polled from the
-loop, so a slow server stalls only its own request; callbacks fire on the render
+syscall whatever the size. And requests run on a worker thread that wakes the
+loop when it has news, so a slow server stalls only its own request; callbacks fire on the render
 thread between dispatch and paint, exactly where timers fire, so state they
 mutate is painted in the next frame rather than racing it.
 
@@ -608,9 +705,8 @@ Tray selections cross into the existing SDL event queue and invoke application
 callbacks on the render thread. A `Win` can be hidden and shown without being
 destroyed, `onWindowCloseRequest` may turn a compositor close request into a
 hide, and `activateWindow` shows a hidden window before asking the compositor
-to raise it. The event loop remains alive with a tray and no windows, but still
-blocks in `SDL_WaitEventTimeout` while idle. It exits naturally after the last
-window and tray are gone.
+to raise it. The event loop remains alive with a tray and no windows, and
+sleeps while idle. The process exits after the last window and tray are gone.
 
 Applications can distinguish control focus from OS-window visibility. Each
 `Win` exposes `windowFocused(win)` and `windowVisible(win)`, `isFocused()`
@@ -808,8 +904,108 @@ pointer hovers and scrolls nothing outside it. When it opens, its first
 focusable child takes the keyboard and Tab and Shift-Tab cycle through its
 controls; when it closes, focus goes back to what had it before it opened. A
 popover opened inside a modal works as anywhere else, above the modal; Escape
-closes the popover first and the modal with the next press.
+closes the popover first and the modal with the next press. A modal declared
+inside another opens on top of it and takes the input until it closes.
 `tests/modal.sh` drives it.
+
+### Canvas
+
+A `<canvas>` is a box the app draws into: wedges, rings, lines, filled shapes
+and text, antialiased, for charts. It lays out like a box with no children,
+so give it a size. `draw` gets a `Graphics` (from `runtime/graphics.ts`) each
+time the canvas is painted, in the canvas's own logical pixels with (0, 0) at
+its top left whatever its padding or border, and nothing it draws reaches
+past the box. `onPointer(x, y, inside)` hears the pointer moving over it in
+the same coordinates, and once with `inside` false when it leaves;
+`onClick(x, y)` hears a click and where it landed. Both work inside scroll
+views, popovers and modals, and both repaint, so a draw function that reads
+the state they set shows a hover at once:
+
+```tsx
+import { Graphics } from "../mullion/runtime/graphics.js";
+
+const parts = [{ name: "Rent", value: 60, color: "#4060dc" }, { name: "Food", value: 40, color: "#e0a030" }];
+let hovered = -1;
+
+function donut(g: Graphics): void {
+  const total = parts.reduce((s, p) => s + p.value, 0);
+  let a = -Math.PI / 2;
+  for (let i = 0; i < parts.length; i++) {
+    const sweep = (parts[i]!.value / total) * 2 * Math.PI;
+    g.beginPath();
+    g.arc(110, 110, i === hovered ? 100 : 94, a, a + sweep);
+    g.arc(110, 110, 60, a + sweep, a, true);      // back along the inner edge
+    g.closePath();
+    g.fill(parts[i]!.color);
+    a += sweep;
+  }
+  const label = hovered >= 0 ? parts[hovered]!.name : "Spending";
+  g.fillText(label, 110, 110, { size: 15, bold: true, color: "#202020", align: "center", baseline: "middle" });
+}
+
+// wedgeAt(x, y) is the app's own: the index of the wedge under the point, or -1.
+function render(): number {
+  return (
+    <canvas key="spend" style={{ width: 220, height: 220 }} draw={donut}
+            onPointer={(x, y, inside) => { hovered = inside ? wedgeAt(x, y) : -1; }} />
+  );
+}
+```
+
+`Graphics` follows the HTML canvas where it overlaps: `beginPath`, `moveTo`,
+`lineTo`, `arc(cx, cy, r, start, end, counterclockwise?)` (radians, clockwise
+on screen by default, joined to the last point by a line), `closePath`,
+`fill(color)`, `stroke(color, width, cap?)` with `"butt"` or `"round"` caps,
+and `fillText(text, x, y, { size, bold?, color, align?, baseline? })` in
+Mullion's fonts. Colours are `"#rgb"`, `"#rrggbb"` or `"#rrggbbaa"`, and a
+translucent shape shows no darker seams. A point that is not a finite number
+leaves out the triangles it touches instead of reaching the renderer.
+
+Limits: there are no gradients, images, transforms, shadows or compositing
+modes. A canvas with `onClick` shows the hand cursor over its whole box, not
+only over what was drawn, and it is a click target but not a Tab stop.
+`tests/canvas.sh` drives it.
+
+### Numbers, money and dates
+
+`runtime/format.ts` formats numbers, currency amounts and dates in Romanian
+(`ro-RO`) and US English (`en-US`), byte for byte as Node's `Intl` does for
+the same call, because scriptc's `Intl` compiles only for English:
+
+```tsx
+import { formatCurrency, formatDate, formatNumber } from "../mullion/runtime/format.js";
+
+const when = new Date(2026, 10, 29, 14, 5, 0);
+formatNumber(1234567.891, { locale: "ro-RO" });                          // "1.234.567,891"
+formatNumber(1234.5, { locale: "ro-RO", maximumFractionDigits: 0 });    // "1.235"
+formatCurrency(1234.5, "RON", { locale: "ro-RO" });                     // "1.234,50 RON"
+formatCurrency(1234.5, "USD", { locale: "en-US" });                     // "$1,234.50"
+formatDate(when, { locale: "ro-RO", style: "date" });                   // "29.11.2026"
+formatDate(when, { locale: "ro-RO", style: "datetime" });               // "29.11.2026, 14:05:00"
+formatDate(when, { locale: "ro-RO", style: "monthYear" });              // "noiembrie 2026"
+formatDate(when, { locale: "en-US", style: "datetime" });               // "11/29/2026, 2:05:00 PM"
+```
+
+- `formatNumber(value, opts)` is `Intl.NumberFormat(locale, opts)`, with
+  `minimumFractionDigits` and `maximumFractionDigits` (0 to 3 by default).
+  It rounds half away from zero on the shortest digits that give back the
+  double, as Node does, so `1.005` with two digits is `1.01`.
+- `formatCurrency(value, code, opts)` is the same with `style: "currency"`.
+  Romanian shows every currency as its code after the amount. US English
+  shows `$`, `€`, `¥` and `₩` before it and any other currency as its code,
+  as in `RON 1,234.50`. The space beside a code is a no-break space (U+00A0)
+  in both, as Node prints it. JPY and KRW get no fraction digits and every
+  other currency two.
+- `formatDate(date, { locale, style })` reads the date in local time: `"date"`
+  is `toLocaleDateString(locale)`, `"datetime"` is `toLocaleString(locale)` and
+  `"monthYear"` is `{ month: "long", year: "numeric" }`.
+
+`tests/format.sh` replays 244 cases generated from Node (`tests/format/gen.mjs`):
+finite numbers, RON, EUR and USD, and four dates. Outside them the output can
+differ from Node's. A currency Node shows by symbol in US English but that has
+no entry here, such as GBP, comes out as its code (`GBP 1.00` where Node
+prints `£1.00`), and `NaN`, infinities and invalid dates are not checked.
+Another locale is another table in `runtime/format.ts`.
 
 ## Testing
 
@@ -833,6 +1029,8 @@ Drive verbs, separated by `|`:
 |---|---|
 | `click:x,y` / `click:@key` | press and release at a point, or at the centre of the node with that key |
 | `down:…` / `up:…` | press, or release, the primary button there (point or `@key`), so the frames between show a held press |
+| `move:x,y` / `move:@key` | move the pointer there, as hovering does (a canvas hears it in `onPointer`) |
+| `wait:ms` | let that long pass; timers, requests and `node:` callbacks run meanwhile |
 | `winsize:w,h` | resize the window as a compositor would; SDL keeps it within the minimum size |
 | `winfo` | print the window's size, the size it was laid out at, its minimum size and the app id |
 | `type:text` / `burst:text` | type text as one event, or one event per character before the next frame |
@@ -907,26 +1105,32 @@ alignment), absolute positioning with z-order and opacity, clipping, scroll
 containers with wheel and carried offsets, hit testing, hover, press, focus and
 tab order, text input with selection and clipboard, multi-line fields, caret
 movement, wrapped and measured text with optional font fallback, coloured text
-spans, colour emoji scaled to the line, PNG, JPEG, GIF and WebP images with
-fill/contain/cover, several top-level windows from one process, translucent
-windows, OS-window focus state and callbacks, timers and clock-driven animation,
-HTTP(S) and WebSockets, HiDPI, rounded rectangles and borders, disk persistence,
-framebuffer capture, the desktop file chooser and file drops, opening files and
-links, audio and video playback with bounded asynchronous waveform peaks,
-anchored popovers for menus and pickers, native desktop notifications with
-activation callbacks and window-raise requests, persistent system trays, close
-interception, hide/show lifecycle, and native microphone recording with input
-enumeration and selection.
+spans, one-line text clipped or ended with an ellipsis, colour emoji scaled to
+the line, PNG, JPEG, GIF and WebP images with fill/contain/cover, several
+top-level windows from one process, a minimum window size and app id, disabled
+buttons, translucent windows, OS-window focus state and callbacks, timers and
+clock-driven animation, HTTP(S) and WebSockets, HiDPI, rounded rectangles and
+borders, disk persistence, framebuffer capture, the desktop file chooser and
+file drops, opening files and links, audio and video playback with bounded
+asynchronous waveform peaks, anchored popovers for menus and pickers, modal
+dialogs, a canvas for charts and other drawn shapes, numbers, currency and
+dates in Romanian and US English, scriptc's `node:` child processes, servers,
+file watches and crypto alongside the windows, native desktop notifications
+with activation callbacks and window-raise requests, persistent system trays,
+close interception, hide/show lifecycle, and native microphone recording with
+input enumeration and selection.
 
 Not yet: IME preedit, right-to-left text, accessibility, animated images,
-packaging beyond the bare binary, macOS and Windows.
+italic text, gradients, a hover title (tooltip) on a box, a disabled state for
+text fields, a title on the file chooser, packaging beyond the bare binary,
+macOS and Windows.
 
 ## License
 
 Mullion is open source under the **[Mozilla Public License 2.0](LICENSE)**
 (MPL-2.0). Copyright (c) 2026 Cristian Moroaica; the copyright stays with the
 author, and the license sets what everyone else may do with the code. The code
-was co-written with Claude (see above), and new commits name Claude in a
+was co-written with Claude, and new commits name Claude in a
 `Co-Authored-By` trailer.
 
 In plain terms (the [LICENSE](LICENSE) text is what binds):
