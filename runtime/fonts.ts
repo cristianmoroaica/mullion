@@ -57,6 +57,8 @@ class Entry {
   handle: number;
   lineHeight: number;
   ascent: number;
+  /** Width of "\u2026" in this face, measured the first time it is asked. */
+  ellipsisW: number = -1;
   constructor(size: number, bold: boolean, handle: number, lineHeight: number, ascent: number) {
     this.size = size; this.bold = bold; this.handle = handle;
     this.lineHeight = lineHeight; this.ascent = ascent;
@@ -113,6 +115,14 @@ export function lineHeight(size: number, bold: boolean): number { return entryOf
 export function ascent(size: number, bold: boolean): number { return entryOf(size, bold).ascent; }
 export function width(size: number, bold: boolean, text: string): number {
   return textWidth(entryOf(size, bold).handle, text);
+}
+/** The ellipsis a text cut short ends with. */
+export const ELLIPSIS = "\u2026";
+/** Its width in the text's own face, kept per size and weight. */
+export function ellipsisWidth(size: number, bold: boolean): number {
+  const e = entryOf(size, bold);
+  if (e.ellipsisW < 0) e.ellipsisW = textWidth(e.handle, ELLIPSIS);
+  return e.ellipsisW;
 }
 /** Byte count of `text` that fits in `maxW` pixels. */
 export function fit(size: number, bold: boolean, text: string, maxW: number): number {

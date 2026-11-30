@@ -13,7 +13,7 @@
 import {
   ALIGN_CENTER, ALIGN_END, ALIGN_START, ALIGN_STRETCH,
   DIR_ROW, JUSTIFY_BETWEEN, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_START,
-  FIT_CONTAIN, FIT_COVER, FIT_FILL,
+  FIT_CONTAIN, FIT_COVER, FIT_FILL, OVERFLOW_CLIP, OVERFLOW_ELLIPSIS,
   POS_ABSOLUTE, POS_STATIC,
   Style, TAG_BOX, TAG_BUTTON, TAG_CANVAS, TAG_IMAGE, TAG_INPUT, TAG_MODAL, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT,
   TextSpan, Tree, hexColor
@@ -523,6 +523,11 @@ export function loopFrameDone(painted: string[]): boolean {
 export function positionOf(name: string): number {
   if (name === "absolute") return POS_ABSOLUTE;
   return POS_STATIC;
+}
+
+export function overflowOf(name: string): number {
+  if (name === "ellipsis") return OVERFLOW_ELLIPSIS;
+  return OVERFLOW_CLIP;
 }
 
 export function fitOf(name: string): number {

@@ -28,7 +28,7 @@ function isElementType(name: ts.EntityName): boolean {
 /** Runtime helpers the generated module may need; only the used ones are imported. */
 const ELEMENT_HELPERS = new Set([
   "box", "scroll", "text", "button", "input", "inputSubmit", "spacer", "image", "imageOnError", "video", "loopVideo", "popover", "modal", "canvas", "styleOf", "kids",
-  "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle", "richText", "contextBox", "noSpans"
+  "alignOf", "justifyOf", "positionOf", "fitOf", "overflowOf", "emptyStyle", "richText", "contextBox", "noSpans"
 ]);
 const DOM_HELPERS = new Set(["rgb", "rgba", "hexColor"]);
 
@@ -55,6 +55,7 @@ const ALIGN: Record<string, number> = { start: 0, center: 1, end: 2, stretch: 3 
 const JUSTIFY: Record<string, number> = { start: 0, center: 1, end: 2, between: 3 };
 const POSITION: Record<string, number> = { static: 0, absolute: 1 };
 const FIT: Record<string, number> = { fill: 0, contain: 1, cover: 2 };
+const OVERFLOW: Record<string, number> = { clip: 0, ellipsis: 1 };
 
 /** StyleProps name -> Style field(s). A prop that expands to several fields is
  *  the whole reason this is a compiler and not a property bag: `padding: 12`
@@ -64,7 +65,7 @@ const STYLE_FIELDS: Record<string, string[]> = {
   minWidth: ["minWidth"], minHeight: ["minHeight"], maxLines: ["maxLines"],
   grow: ["grow"], gap: ["gap"],
   radius: ["radius"], borderWidth: ["borderWidth"],
-  fontSize: ["fontSize"], bold: ["bold"], clip: ["clip"], followEnd: ["followEnd"], keepAnchor: ["keepAnchor"],
+  fontSize: ["fontSize"], bold: ["bold"], wrap: ["wrap"], clip: ["clip"], followEnd: ["followEnd"], keepAnchor: ["keepAnchor"],
   left: ["left"], top: ["top"], right: ["right"], bottom: ["bottom"],
   zIndex: ["zIndex"], opacity: ["opacity"],
   padding: ["padTop", "padRight", "padBottom", "padLeft"],
@@ -174,15 +175,16 @@ export class Lowerer {
           }
           continue;
         }
-        if (name === "position" || name === "fit") {
-          const table = name === "position" ? POSITION : FIT;
+        if (name === "position" || name === "fit" || name === "overflow") {
+          const table = name === "position" ? POSITION : name === "fit" ? FIT : OVERFLOW;
           if (ts.isStringLiteral(value)) {
             const v = table[value.text];
             if (v === undefined) throw new Diag(value, `unknown ${name}: "${value.text}"`);
             assign(name, num(v));
           } else {
             assign(name, f.createCallExpression(
-              this.useElement(name === "position" ? "positionOf" : "fitOf"), undefined, [value]));
+              this.useElement(name === "position" ? "positionOf" : name === "fit" ? "fitOf" : "overflowOf"),
+              undefined, [value]));
           }
           continue;
         }

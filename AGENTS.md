@@ -54,6 +54,10 @@ fix the line.
   `onClick`; it is simply not called.
 - `minHeight` / `minWidth` on a box count in its parent's size, so siblings
   after the parent never overlap it.
+- `wrap: false` keeps a text or button label on one line (its min-content
+  width becomes 0, so it shrinks instead of wrapping); add
+  `overflow: "ellipsis"` to end a cut line in "…" rather than clipping it.
+  Use it for select labels, table headers and other one-line cells.
 
 ## The loop
 

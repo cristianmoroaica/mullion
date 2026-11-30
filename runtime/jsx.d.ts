@@ -52,6 +52,15 @@ interface StyleProps {
 
   fontSize?: number;
   bold?: boolean;
+  /** On a text or a button: false keeps its string on one line (default
+   *  true). It is measured at the whole line, may shrink to nothing in its
+   *  row, and shows what fits as `overflow` says. A line break shows as a
+   *  space. */
+  wrap?: boolean;
+  /** With `wrap: false`, what a line too long for its box shows: "clip"
+   *  (default) cuts it at the box's edge, "ellipsis" ends what fits with
+   *  "\u2026", or draws nothing when not even that fits. */
+  overflow?: "clip" | "ellipsis";
   /** Clip children to this box. Implied by <scroll>. */
   clip?: boolean;
   /** On a <scroll>: open at the end and keep the end in view as content is

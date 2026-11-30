@@ -10,15 +10,15 @@
 
 import {
   ALIGN_CENTER, ALIGN_START, DIR_ROW, JUSTIFY_BETWEEN, POS_ABSOLUTE, Style,
-  TAG_BOX, TAG_IMAGE, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree, rgb
+  TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_SCROLL, TAG_TEXT, Tree, rgb
 } from "../../runtime/dom.js";
 import { Dispatch, Input, KEY_A, KEY_END, KEY_HOME, KEY_LEFT, KEY_RIGHT,
          MOD_CTRL, MOD_SHIFT, hasSelection, keyDown, selEnd, selStart,
          textInput as typeInto } from "../../runtime/events.js";
 import { hitTest } from "../../runtime/events.js";
-import { layout, wrap, wrapStats } from "../../runtime/layout.js";
+import { ellipsisCut, layout, minContentW, wrap, wrapStats } from "../../runtime/layout.js";
 import { init, quit } from "../../runtime/native.js";
-import { lineHeight, width as textWidth } from "../../runtime/fonts.js";
+import { ellipsisWidth, lineHeight, width as textWidth } from "../../runtime/fonts.js";
 import { keyRepeats, loopTimeout } from "../../runtime/app.js";
 import { arcSegments, fillTriangles, strokeTriangles } from "../../runtime/graphics.js";
 
@@ -948,6 +948,168 @@ function testStroke(): void {
   ok("a 0.5 px line 10 long covers 5, got " + String(hair), Math.abs(hair - 5) <= 0.3);
 }
 
+// ---- wrap: false keeps a text on one line. It is measured at its whole line
+// and may shrink to nothing: a currency select's label at the window's
+// narrowest stayed "RO / N" on two lines, and a table header broke mid-word.
+const LONG_LABEL = "Revenue by category this month";
+
+function testNoWrapIsOneLine(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  const boxS = styled();
+  boxS.width = 60;
+  const box = makeBox(t, boxS);
+  t.append(root, box);
+  const s = styled();
+  s.wrap = false;
+  const text = t.create(TAG_TEXT, s);
+  t.node(text).text = LONG_LABEL;
+  t.append(box, text);
+  layout(t, 400, 400);
+  const n = t.node(text);
+  eq("a text that does not wrap has one line", n.lines.length, 1);
+  eq("its preferred width is the whole line", n.contentW, textWidth(15, false, LONG_LABEL));
+  eq("it is one line high", n.h, lineHeight(15, false));
+  eq("it is placed at its box's width", n.w, 60);
+  eq("its min-content width is 0", minContentW(t, text), 0);
+}
+
+function testNoWrapButtonStaysOneLineHigh(): void {
+  const t = new Tree();
+  const rowS = styled();
+  rowS.direction = DIR_ROW;
+  const row = makeBox(t, rowS);
+  t.root = row;
+  const boxS = styled();
+  boxS.width = 30;
+  const box = makeBox(t, boxS);
+  t.append(row, box);
+  const s = styled();
+  s.wrap = false;
+  s.padTop = 4; s.padBottom = 4; s.padLeft = 6; s.padRight = 6;
+  const button = t.create(TAG_BUTTON, s);
+  t.node(button).text = "RON v";
+  t.append(box, button);
+  // The same label wrapping, beside it, for contrast.
+  const box2 = makeBox(t, boxS);
+  t.append(row, box2);
+  const s2 = styled();
+  s2.padTop = 4; s2.padBottom = 4; s2.padLeft = 6; s2.padRight = 6;
+  const wrapping = t.create(TAG_BUTTON, s2);
+  t.node(wrapping).text = "RON v";
+  t.append(box2, wrapping);
+  layout(t, 400, 400);
+  eq("a narrow button that does not wrap keeps one line", t.node(button).lines.length, 1);
+  eq("and is one line high", t.node(button).h, lineHeight(15, false) + 8);
+  ok("a wrapping one in the same box breaks", t.node(wrapping).lines.length > 1);
+}
+
+function testNoWrapShrinksInARow(): void {
+  const t = new Tree();
+  const rowS = styled();
+  rowS.direction = DIR_ROW;
+  rowS.width = 100;
+  const root = makeBox(t, styled());
+  t.root = root;
+  const row = makeBox(t, rowS);
+  t.append(root, row);
+  const s = styled();
+  s.wrap = false;
+  const text = t.create(TAG_TEXT, s);
+  t.node(text).text = "Supercalifragilistic";
+  t.append(row, text);
+  const sideS = styled();
+  sideS.width = 40;
+  const side = makeBox(t, sideS);
+  t.append(row, side);
+  layout(t, 400, 400);
+  eq("a long word that does not wrap shrinks to what the row leaves", t.node(text).w, 60);
+  eq("its sibling keeps its width", t.node(side).w, 40);
+  eq("it stays one line", t.node(text).lines.length, 1);
+}
+
+function testWrappingTextUnchanged(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  const text = t.create(TAG_TEXT, styled());
+  t.node(text).text = LONG_LABEL;
+  t.append(root, text);
+  layout(t, 90, 400);
+  const lines = wrap(LONG_LABEL, 15, false, 90);
+  eq("a wrapping text keeps its wrap", t.node(text).lines.length, lines.length);
+  ok("into more than one line", lines.length > 1);
+  const words = LONG_LABEL.split(" ");
+  let widest = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = textWidth(15, false, words[i]!);
+    if (w > widest) widest = w;
+  }
+  eq("and its min-content is its widest word", minContentW(t, text), widest);
+}
+
+function testRichNoWrapIsOneLine(): void {
+  const t = new Tree();
+  const root = makeBox(t, styled());
+  t.root = root;
+  const s = styled();
+  s.wrap = false;
+  const text = t.create(TAG_TEXT, s);
+  t.node(text).text = "first line\nsecond part of it";
+  t.node(text).rich = true;
+  t.append(root, text);
+  layout(t, 60, 400);
+  eq("a rich text that does not wrap has one line", t.node(text).lines.length, 1);
+  eq("starting at 0", t.node(text).lineStarts[0]!, 0);
+  eq("keeping every character", t.node(text).lines[0]!.length, 28);
+}
+
+// Whether `cut` UTF-16 units of `text` end inside a character: in a surrogate
+// pair, before a combining mark, or right after a zero width joiner.
+function splitsAt(text: string, cut: number): boolean {
+  if (cut <= 0 || cut >= text.length) return false;
+  const before = text.charCodeAt(cut - 1);
+  const after = text.charCodeAt(cut);
+  if (before >= 0xd800 && before <= 0xdbff) return true;
+  if (before === 0x200d) return true;
+  if (after >= 0x0300 && after <= 0x036f) return true;
+  if (after === 0x200d || (after >= 0xfe00 && after <= 0xfe0f)) return true;
+  return false;
+}
+
+function testEllipsisCut(): void {
+  eq("the ellipsis is measured in the text's font", ellipsisWidth(15, false), textWidth(15, false, "\u2026"));
+  eq("and again from the cache", ellipsisWidth(15, false), textWidth(15, false, "\u2026"));
+  eq("bold has its own", ellipsisWidth(15, true), textWidth(15, true, "\u2026"));
+  const short = "Total";
+  eq("a text that fits is shown whole", ellipsisCut(short, 15, false, textWidth(15, false, short)), -1);
+  const cut = ellipsisCut(LONG_LABEL, 15, false, 80);
+  ok("a text too long is cut, got " + String(cut), cut > 0 && cut < LONG_LABEL.length);
+  const shown = textWidth(15, false, LONG_LABEL.substring(0, cut)) + ellipsisWidth(15, false);
+  ok("what is shown with the ellipsis fits, got " + String(shown), shown <= 80);
+  eq("not even the ellipsis fits: nothing is drawn", ellipsisCut(LONG_LABEL, 15, false, 2), -2);
+  eq("only the ellipsis fits", ellipsisCut(LONG_LABEL, 15, false, ellipsisWidth(15, false)), 0);
+  // Every width across the text: no cut lands inside a character.
+  const samples = [
+    "\u0103\u0103\u0219\u0219\u021b\u021b\u20ac\u20ac lei \u0219i \u021bar\u0103",
+    "a\u0306a\u0306s\u0326s\u0326t\u0326t\u0326e\u0301e\u0301",
+    "\ud83d\ude00\ud83d\ude00\ud83d\udc4d\ud83c\udffd\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 ok"
+  ];
+  let broken = 0;
+  let cuts = 0;
+  for (let k = 0; k < samples.length; k++) {
+    const sample = samples[k]!;
+    for (let w = 0; w < 260; w++) {
+      const c = ellipsisCut(sample, 15, false, w);
+      if (c >= 0) cuts++;
+      if (splitsAt(sample, c)) broken++;
+    }
+  }
+  ok("multi-byte text is cut at all, got " + String(cuts), cuts > 100);
+  eq("and never inside a character", broken, 0);
+}
+
 testRowChildWrapsAtFinalWidth();
 testGrownSizedBoxMeasuresAtItsWidth();
 testWrapReuseAcrossFrames();
@@ -979,6 +1141,12 @@ testArcSegments();
 testFillSquare();
 testFillConcave();
 testStroke();
+testNoWrapIsOneLine();
+testNoWrapButtonStaysOneLineHigh();
+testNoWrapShrinksInARow();
+testWrappingTextUnchanged();
+testRichNoWrapIsOneLine();
+testEllipsisCut();
 quit();
 
 console.log("unit: " + String(passed) + " passed, " + String(failed) + " failed");

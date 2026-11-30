@@ -21,6 +21,7 @@ import {
   JUSTIFY_BETWEEN,
   JUSTIFY_CENTER,
   JUSTIFY_END,
+  OVERFLOW_ELLIPSIS,
   TAG_BUTTON,
   TAG_INPUT,
   TAG_MODAL,
@@ -31,7 +32,7 @@ import {
   Tree,
   floats
 } from "./dom.js";
-import { lineHeight, width } from "./fonts.js";
+import { ellipsisWidth, lineHeight, width } from "./fonts.js";
 
 /** Split `text` into lines that each fit within `maxW`. Words are the break
  *  opportunity; a single word wider than the line is broken by character. */
@@ -212,6 +213,10 @@ let wrapsBefore = new Map<string, Wrapped>();
 // chat, word by word.
 let narrowNow = new Map<string, number>();
 let narrowBefore = new Map<string, number>();
+// Where a line that does not wrap is cut for its ellipsis, by text, font and
+// width: a binary search through the font, asked on every paint.
+let cutsNow = new Map<string, number>();
+let cutsBefore = new Map<string, number>();
 
 function fontKey(size: number, bold: boolean): string {
   return String(size) + (bold ? "b" : "r");
@@ -272,10 +277,97 @@ export function lineLeft(n: Node, i: number): number {
   const left = n.x + s.padLeft;
   if (n.tag === TAG_INPUT || s.align === ALIGN_START || s.align === ALIGN_STRETCH) return left;
   const line = n.rich ? trimEnd(n.lines[i]!) : n.lines[i]!;
-  const free = n.w - s.padLeft - s.padRight - width(s.fontSize, s.bold, line);
+  const free = n.w - s.padLeft - s.padRight - shownWidth(n, line);
   if (s.align === ALIGN_CENTER) return left + Math.floor(free / 2);
   if (s.align === ALIGN_END) return left + free;
   return left;
+}
+
+/** For a line of `n`: how many UTF-16 units of it are shown before an
+ *  ellipsis, -1 when it is shown whole, -2 when not even the ellipsis fits
+ *  and nothing is. Only a text that does not wrap and asks for an ellipsis
+ *  is ever cut. */
+export function shownCut(n: Node, line: string): number {
+  const s = n.style;
+  if (s.wrap || s.overflow !== OVERFLOW_ELLIPSIS || n.tag === TAG_INPUT) return -1;
+  return ellipsisCut(line, s.fontSize, s.bold, n.w - s.padLeft - s.padRight);
+}
+
+/** How wide a line of `n` is drawn, its ellipsis included. */
+export function shownWidth(n: Node, line: string): number {
+  const s = n.style;
+  const cut = shownCut(n, line);
+  if (cut === -1) return width(s.fontSize, s.bold, line);
+  if (cut === -2) return 0;
+  return width(s.fontSize, s.bold, line.substring(0, cut)) + ellipsisWidth(s.fontSize, s.bold);
+}
+
+/** Whether a line may end before UTF-16 unit `i` of `text` without cutting a
+ *  character in half. Graphemes are not tracked in full: this keeps a
+ *  surrogate pair, a base letter and the combining marks after it, a variation
+ *  selector, a skin tone and a zero width joiner's two sides together, which
+ *  covers decomposed Romanian letters and the common emoji sequences. A flag
+ *  (two regional indicators) can still be cut between its halves. */
+function cutsCleanly(text: string, i: number): boolean {
+  if (i <= 0 || i >= text.length) return true;
+  const before = text.charCodeAt(i - 1);
+  const after = text.charCodeAt(i);
+  if (before >= 0xd800 && before <= 0xdbff) return false;
+  if (before === 0x200d || after === 0x200d) return false;
+  if ((after >= 0x0300 && after <= 0x036f) || (after >= 0x1ab0 && after <= 0x1aff) ||
+      (after >= 0x1dc0 && after <= 0x1dff) || (after >= 0x20d0 && after <= 0x20ff) ||
+      (after >= 0xfe00 && after <= 0xfe0f) || (after >= 0xfe20 && after <= 0xfe2f)) return false;
+  // A skin tone modifier, U+1F3FB..U+1F3FF, is the pair D83C DFFB..DFFF.
+  if (after === 0xd83c && i + 1 < text.length) {
+    const low = text.charCodeAt(i + 1);
+    if (low >= 0xdffb && low <= 0xdfff) return false;
+  }
+  return true;
+}
+
+/** How many UTF-16 units of `text` fit in `maxW` with an ellipsis after them:
+ *  -1 when the whole text fits and needs none, -2 when not even the ellipsis
+ *  fits. The cut is at a character boundary (see `cutsCleanly`), with any
+ *  spaces before it dropped so the ellipsis follows the last word. */
+export function ellipsisCut(text: string, size: number, bold: boolean, maxW: number): number {
+  const key = fontKey(size, bold) + String(maxW) + "\u0004" + text;
+  const now = cutsNow.get(key);
+  if (now !== undefined) return now;
+  let found = cutsBefore.get(key);
+  if (found === undefined) {
+    if (width(size, bold, text) <= maxW) {
+      found = -1;
+    } else {
+      const room = maxW - ellipsisWidth(size, bold);
+      if (room < 0) {
+        found = -2;
+      } else {
+        // The boundaries a line may end at, then the furthest whose prefix fits.
+        const ends: number[] = [];
+        for (let i = 1; i < text.length; i++) {
+          if (cutsCleanly(text, i)) ends.push(i);
+        }
+        let lo = -1;
+        let hi = ends.length;
+        while (hi - lo > 1) {
+          const mid = Math.floor((lo + hi) / 2);
+          if (width(size, bold, text.substring(0, ends[mid]!)) <= room) lo = mid;
+          else hi = mid;
+        }
+        let cut = lo < 0 ? 0 : ends[lo]!;
+        while (cut > 0 && text.charAt(cut - 1) === " ") cut--;
+        found = cut;
+      }
+    }
+  }
+  cutsNow.set(key, found);
+  return found;
+}
+
+/** `text` as one line: a line break shows as a space, so every offset into
+ *  the text still names the same character. */
+function oneLine(text: string): string {
+  return text.indexOf("\n") < 0 ? text : text.split("\n").join(" ");
 }
 
 // A run longer than this many font sizes is not a word but a link, a hash or a
@@ -314,6 +406,7 @@ function narrowest(text: string, size: number, bold: boolean): number {
 function ageTextCaches(): void {
   if (wrapsNow.size > WRAP_CACHE) { wrapsBefore = wrapsNow; wrapsNow = new Map<string, Wrapped>(); }
   if (narrowNow.size > WRAP_CACHE) { narrowBefore = narrowNow; narrowNow = new Map<string, number>(); }
+  if (cutsNow.size > WRAP_CACHE) { cutsBefore = cutsNow; cutsNow = new Map<string, number>(); }
 }
 
 /** The width a child asks of its parent before anything is shrunk or grown:
@@ -358,8 +451,12 @@ export function measure(t: Tree, id: number, availW: number, availH: number,
   n.measuredW = outerW;
   n.measuredH = availH;
   if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON) {
-    const found = n.rich ? wrappedKeeping(n.text, s.fontSize, s.bold, innerAvailW)
-                         : wrapped(n.text, s.fontSize, s.bold, innerAvailW);
+    // A text that does not wrap is one line at any width: wrapped at 0, which
+    // breaks nowhere, it is measured at its whole length.
+    const text = s.wrap ? n.text : oneLine(n.text);
+    const wrapAt = s.wrap ? innerAvailW : 0;
+    const found = n.rich ? wrappedKeeping(text, s.fontSize, s.bold, wrapAt)
+                         : wrapped(text, s.fontSize, s.bold, wrapAt);
     n.wrapW = innerAvailW;
     n.lines = found.lines;
     n.lineStarts = found.starts;
@@ -472,6 +569,9 @@ export function minContentW(t: Tree, id: number): number {
   const s = n.style;
 
   if (n.tag === TAG_TEXT || n.tag === TAG_BUTTON || n.tag === TAG_INPUT) {
+    // A text that does not wrap gives way entirely: what does not fit is
+    // clipped or cut with an ellipsis, never pushed past its row.
+    if (!s.wrap && n.tag !== TAG_INPUT) return 0;
     // The widest run with no break opportunity inside it. Scanning for the runs
     // directly avoids materialising a wrap at width 1, which would allocate one
     // string per word and keep them all alive at once.

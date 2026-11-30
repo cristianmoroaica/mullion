@@ -53,6 +53,7 @@ node compiler/dist/cli.js build tests/canvas/main.tsx -o out/canvas
 node compiler/dist/cli.js build tests/window/main.tsx -o out/window
 node compiler/dist/cli.js build tests/minheight/main.tsx -o out/minheight
 node compiler/dist/cli.js build tests/disabled/main.tsx -o out/disabled
+node compiler/dist/cli.js build tests/ellipsis/main.tsx -o out/ellipsis
 node compiler/dist/cli.js build tests/loop/main.tsx -o out/loop
 node compiler/dist/cli.js build apps/messages/main.tsx -o out/messages
 "$RUN_SCRIPTC" "$SCRIPTC" build tests/media/main.ts --ffi runtime/ffi.json -o out/media >/dev/null
@@ -66,4 +67,4 @@ node compiler/dist/cli.js build apps/player/main.tsx -o out/player
 clang bench/floor.c -o out/floor $(pkg-config --cflags --libs sdl3) -O2
 clang bench/floor-busy.c -o out/floor-busy $(pkg-config --cflags --libs sdl3) -O2
 
-ls -la out/tasks out/showcase out/demo out/unit out/wake out/caps out/net out/ws out/files out/images out/format out/attach out/emoji out/focus out/placeholder out/submit out/textarea out/follow out/heap out/popover out/modal out/richtext out/paste out/quiet out/anchor out/reclip out/rounded out/canvas out/window out/minheight out/disabled out/loop out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player
+ls -la out/tasks out/showcase out/demo out/unit out/wake out/caps out/net out/ws out/files out/images out/format out/attach out/emoji out/focus out/placeholder out/submit out/textarea out/follow out/heap out/popover out/modal out/richtext out/paste out/quiet out/anchor out/reclip out/rounded out/canvas out/window out/minheight out/disabled out/ellipsis out/loop out/messages out/media out/record out/notifications out/notification-app out/tray out/tray-app out/player

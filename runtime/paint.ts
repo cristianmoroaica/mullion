@@ -29,8 +29,8 @@ import {
 import {
   caretText, fieldFirstLine, fieldLineOf, hasSelection, input, modalDepth, modalOf, selEnd, selStart
 } from "./events.js";
-import { fieldRows, lineLeft, trimEnd } from "./layout.js";
-import { get, lineHeight, width } from "./fonts.js";
+import { fieldRows, lineLeft, shownCut, trimEnd } from "./layout.js";
+import { ELLIPSIS, get, lineHeight, width } from "./fonts.js";
 import { Graphics } from "./graphics.js";
 import {
   clear,
@@ -229,43 +229,24 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
       }
       ty += lh;
     }
-  } else if (node.tag === TAG_TEXT && node.rich) {
-    paintRichText(win, node, x, y, a);
+  } else if ((node.tag === TAG_TEXT || node.tag === TAG_BUTTON) && !s.wrap &&
+             node.contentW > node.w - s.padLeft - s.padRight) {
+    // A line that does not wrap and is too long for its box stops at the
+    // box's content edge, whether it is clipped there or cut for an ellipsis
+    // (a cut line fits already; the clip only guards a glyph's overhang).
+    const box = intersect(childClip, new ClipRect(x + s.padLeft, y + s.padTop,
+                                                  node.w - s.padLeft - s.padRight,
+                                                  node.h - s.padTop - s.padBottom));
+    if (box.w > 0 && box.h > 0) {
+      clipSet(win, box.x, box.y, box.w, box.h);
+      try {
+        paintLabel(win, node, x, y, a);
+      } finally {
+        restoreClip(win, childClip);
+      }
+    }
   } else if (node.tag === TAG_TEXT || node.tag === TAG_BUTTON) {
-    const font = get(s.fontSize, s.bold);
-    const lh = lineHeight(s.fontSize, s.bold);
-    const innerW = node.w - s.padLeft - s.padRight;
-    let ty = y + s.padTop;
-    // Vertically centre single-line labels in a taller box; this is what makes
-    // buttons look right without the caller computing padding by hand.
-    if (node.lines.length === 1) {
-      const free = node.h - s.padTop - s.padBottom - lh;
-      if (free > 0) ty += Math.floor(free / 2);
-    }
-    for (let i = 0; i < node.lines.length; i++) {
-      const line = node.lines[i]!;
-      let tx = x + s.padLeft;
-      if (s.align === ALIGN_CENTER) {
-        tx += Math.floor((innerW - width(s.fontSize, s.bold, line)) / 2);
-      } else if (s.align === ALIGN_END) {
-        tx += innerW - width(s.fontSize, s.bold, line);
-      }
-      drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(s.color.a));
-
-      // Selection highlight for a focused label, on its last line.
-      const focusedHere = node.key === input.focusKey && node.key.length > 0;
-      if (focusedHere && i === node.lines.length - 1) {
-        const content = caretText(node);
-        if (hasSelection(input)) {
-          const a = selStart(input);
-          const b = selEnd(input);
-          const ax = tx + width(s.fontSize, s.bold, content.substring(0, a));
-          const bx = tx + width(s.fontSize, s.bold, content.substring(0, b));
-          fillRect(win, ax, ty, bx - ax, lh, 70, 110, 220, fade(90));
-        }
-      }
-      ty += lh;
-    }
+    paintLabel(win, node, x, y, a);
   }
 
   const kids = node.children;
@@ -353,6 +334,51 @@ function paintPopovers(t: Tree, win: number, w: number, h: number, modal: number
   }
 }
 
+/** A text's or a button's string, line by line; a line that does not wrap is
+ *  cut for its ellipsis here when its style asks for one. */
+function paintLabel(win: number, node: Node, x: number, y: number, a: number): void {
+  if (node.tag === TAG_TEXT && node.rich) { paintRichText(win, node, x, y, a); return; }
+  const s = node.style;
+  const fade = (v: number): number => Math.round(v * a);
+  const font = get(s.fontSize, s.bold);
+  const lh = lineHeight(s.fontSize, s.bold);
+  const innerW = node.w - s.padLeft - s.padRight;
+  let ty = y + s.padTop;
+  // Vertically centre single-line labels in a taller box; this is what makes
+  // buttons look right without the caller computing padding by hand.
+  if (node.lines.length === 1) {
+    const free = node.h - s.padTop - s.padBottom - lh;
+    if (free > 0) ty += Math.floor(free / 2);
+  }
+  for (let i = 0; i < node.lines.length; i++) {
+    const cut = shownCut(node, node.lines[i]!);
+    // Not even the ellipsis fits: nothing is drawn.
+    if (cut === -2) { ty += lh; continue; }
+    const line = cut >= 0 ? node.lines[i]!.substring(0, cut) + ELLIPSIS : node.lines[i]!;
+    let tx = x + s.padLeft;
+    if (s.align === ALIGN_CENTER) {
+      tx += Math.floor((innerW - width(s.fontSize, s.bold, line)) / 2);
+    } else if (s.align === ALIGN_END) {
+      tx += innerW - width(s.fontSize, s.bold, line);
+    }
+    drawText(win, font, tx, ty, line, s.color.r, s.color.g, s.color.b, fade(s.color.a));
+
+    // Selection highlight for a focused label, on its last line.
+    const focusedHere = node.key === input.focusKey && node.key.length > 0;
+    if (focusedHere && i === node.lines.length - 1) {
+      const content = caretText(node);
+      if (hasSelection(input)) {
+        const sa = selStart(input);
+        const sb = selEnd(input);
+        const ax = tx + width(s.fontSize, s.bold, content.substring(0, sa));
+        const bx = tx + width(s.fontSize, s.bold, content.substring(0, sb));
+        fillRect(win, ax, ty, bx - ax, lh, 70, 110, 220, fade(90));
+      }
+    }
+    ty += lh;
+  }
+}
+
 /** A text with spans and a selection: per line, the spans' backgrounds, then
  *  the selection, then the characters in runs of one colour. */
 function paintRichText(win: number, node: Node, x: number, y: number, a: number): void {
@@ -368,7 +394,10 @@ function paintRichText(win: number, node: Node, x: number, y: number, a: number)
   for (let i = 0; i < node.lines.length; i++) {
     const line = node.lines[i]!;
     const ls = node.lineStarts[i]!;
-    const le = ls + trimEnd(line).length;
+    const cut = shownCut(node, trimEnd(line));
+    // Not even the ellipsis fits: nothing is drawn.
+    if (cut === -2) { ty += lh; continue; }
+    const le = ls + (cut >= 0 ? cut : trimEnd(line).length);
     const left = lineLeft(node, i);
     const at = (offset: number): number => left + width(s.fontSize, s.bold, line.substring(0, offset - ls));
 
@@ -407,6 +436,9 @@ function paintRichText(win: number, node: Node, x: number, y: number, a: number)
         fillRect(win, tx, ty + lh - 2, at(q) - tx, 1, c.r, c.g, c.b, fade(c.a));
       }
       p = q;
+    }
+    if (cut >= 0) {
+      drawText(win, font, at(le), ty, ELLIPSIS, s.color.r, s.color.g, s.color.b, fade(s.color.a));
     }
     ty += lh;
   }

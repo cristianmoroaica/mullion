@@ -323,7 +323,7 @@ The full prop types, with their documentation, are in `runtime/jsx.d.ts`.
 | spacing | `padding`, `paddingX`, `paddingY`, `paddingTop`, `paddingRight`, `paddingBottom`, `paddingLeft`, `gap` |
 | flex | `row`, `align` (`start` `center` `end` `stretch`), `justify` (`start` `center` `end` `between`) |
 | paint | `background`, `color`, `borderColor`, `borderWidth`, `radius`, `opacity` |
-| text | `fontSize`, `bold` |
+| text | `fontSize`, `bold`, `wrap`, `overflow` (`clip` `ellipsis`) |
 | clipping and scrolling | `clip`, `followEnd`, `keepAnchor` |
 | positioning | `position` (`static` `absolute`), `left`, `top`, `right`, `bottom`, `zIndex` |
 | images | `fit` (`contain` `cover` `fill`) |
@@ -332,6 +332,17 @@ A `disabled` button is drawn at half its colours, label included, and is inert:
 a click, a press or Return does nothing, the pointer over it is no hover (no
 hand cursor, and `hovering` is false for it), Tab passes over it, and a click on
 it does not reach a clickable box around it.
+
+`wrap: false` keeps a text's or a button's string on one line: a select's
+"RON" label or a table header in a narrow column never breaks. The line is
+measured at its whole width but may shrink to nothing in its row, and what
+does not fit is cut at the content edge (`overflow: "clip"`, the default) or
+ends in "…" (`overflow: "ellipsis"`), measured in the text's own font. When
+not even "…" fits, nothing is drawn. The cut never splits a character: it
+keeps surrogate pairs, combining marks, variation selectors, skin tones and
+zero width joiner sequences whole, though it does not track every grapheme
+cluster (a flag can still be cut between its halves). A line break in a
+string that does not wrap shows as a space.
 
 `minWidth` and `minHeight` hold a box open in both directions: its parent
 measures it at the minimum as well as placing it there, so what follows the

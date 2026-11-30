@@ -117,6 +117,10 @@ echo "disabled"
 bash tests/disabled.sh || status=1
 
 echo
+echo "ellipsis"
+bash tests/ellipsis.sh || status=1
+
+echo
 echo "media"
 ./tests/media.sh || status=1
 

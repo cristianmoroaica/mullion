@@ -51,6 +51,10 @@ export const AUTO = -1;
 export const POS_STATIC = 0;
 export const POS_ABSOLUTE = 1;
 
+/** What a text that does not wrap shows of a line too long for its box. */
+export const OVERFLOW_CLIP = 0;       // as much as the box holds, cut at its edge
+export const OVERFLOW_ELLIPSIS = 1;   // what fits with a "\u2026" after it
+
 /** How an image fills the box it was given. */
 export const FIT_FILL = 0;      // stretch to the box, ignoring aspect ratio
 export const FIT_CONTAIN = 1;   // largest fit inside the box, aspect preserved
@@ -121,6 +125,11 @@ export class Style {
   borderColor: Color = TRANSPARENT;
   fontSize: number = 15;
   bold: boolean = false;
+  /** False keeps a text on one line: measured at the whole line, it may
+   *  shrink to nothing, and what does not fit is clipped or cut with an
+   *  ellipsis, as `overflow` says. */
+  wrap: boolean = true;
+  overflow: number = OVERFLOW_CLIP;
   clip: boolean = false;
   /** For a scroll view: start at the end and stay there as the content grows,
    *  until the user scrolls away from it. */
