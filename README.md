@@ -989,7 +989,7 @@ formatCurrency(1234.5, "USD", { locale: "en-US" });                     // "$1,2
 formatDate(when, { locale: "ro-RO", style: "date" });                   // "29.11.2026"
 formatDate(when, { locale: "ro-RO", style: "datetime" });               // "29.11.2026, 14:05:00"
 formatDate(when, { locale: "ro-RO", style: "monthYear" });              // "noiembrie 2026"
-formatDate(when, { locale: "en-US", style: "datetime" });               // "11/29/2026, 2:05:00 PM"
+formatDate(when, { locale: "en-US", style: "datetime" });               // "11/29/2026, 2:05:00 PM"
 ```
 
 - `formatNumber(value, opts)` is `Intl.NumberFormat(locale, opts)`, with
