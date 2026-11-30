@@ -14,6 +14,11 @@ import { hovering, input } from "../../runtime/events.js";
 class State {
   asking: boolean = false;
   menu: boolean = false;
+  /** The modal opened by "nest", and the one opened from inside it. */
+  outer: boolean = false;
+  inner: boolean = false;
+  /** A second modal opened beside `outer`, in the same frame. */
+  side: boolean = false;
 }
 
 const state = new State();
@@ -49,6 +54,39 @@ function Dialog(): number {
   );
 }
 
+function Inner(): number {
+  return (
+    <modal key="inner" onDismiss={() => { console.log("inner-dismiss"); state.inner = false; }}
+           style={{ width: 100, padding: 4, background: "#a02020" }}>
+      <button key="i1" onClick={() => { console.log("i1"); state.inner = false; }}
+              style={{ height: 24, color: "#ffffff" }}>I1</button>
+    </modal>
+  );
+}
+
+function Outer(): number {
+  return (
+    <modal key="outer" onDismiss={() => { console.log("outer-dismiss"); state.outer = false; }}
+           style={{ width: 200, padding: 8, background: "#6030a0" }}>
+      <button key="o1" onClick={() => console.log("o1")}
+              style={{ height: 24, color: "#ffffff" }}>O1</button>
+      <button key="o-in" onClick={() => { console.log("o-in"); state.inner = true; }}
+              style={{ height: 24, color: "#ffffff" }}>Inner</button>
+      {state.inner ? [Inner()] : []}
+    </modal>
+  );
+}
+
+function Side(): number {
+  return (
+    <modal key="side" onDismiss={() => { console.log("side-dismiss"); state.side = false; }}
+           style={{ width: 100, padding: 4, background: "#20a020" }}>
+      <button key="s1" onClick={() => { console.log("s1"); state.side = false; }}
+              style={{ height: 24, color: "#ffffff" }}>S1</button>
+    </modal>
+  );
+}
+
 function render(): number {
   console.log("frame focus=" + input.focusKey + " open=" + (state.asking ? "1" : "0") +
               " hover=" + (hovering("bg") ? "1" : "0"));
@@ -58,7 +96,16 @@ function render(): number {
               style={{ height: 40, background: "#d0d0d0" }}>Background</button>
       <button key="ask" onClick={() => { console.log("open"); state.asking = true; }}
               style={{ height: 40, background: "#a0a0a0" }}>Delete…</button>
+      <spacer />
+      <row style={{ height: 30 }}>
+        <button key="nest" onClick={() => { console.log("nest"); state.outer = true; }}
+                style={{ width: 60, background: "#a0a0a0" }}>Nest</button>
+        <button key="two" onClick={() => { console.log("two"); state.outer = true; state.side = true; }}
+                style={{ width: 60, background: "#a0a0a0" }}>Two</button>
+      </row>
       {state.asking ? [Dialog()] : []}
+      {state.outer ? [Outer()] : []}
+      {state.side ? [Side()] : []}
     </box>
   );
 }

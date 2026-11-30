@@ -142,13 +142,45 @@ export function modalOf(t: Tree, id: number): number {
   return -1;
 }
 
-/** The open modal on top of the others, the last in tree order, or -1. */
-export function topModal(t: Tree): number {
-  for (let i = t.nodes.length - 1; i >= 0; i--) {
-    const n = t.nodes[i]!;
-    if (n.tag === TAG_MODAL && !n.dismissed) return i;
+/** The open modal that holds `id`, nearest first, or -1. */
+function openModalAbove(t: Tree, id: number): number {
+  let cur = t.node(id).parent;
+  while (cur >= 0) {
+    const n = t.node(cur);
+    if (n.tag === TAG_MODAL && !n.dismissed) return cur;
+    cur = n.parent;
   }
   return -1;
+}
+
+/** How many open modals hold the modal `id`: 0 for one declared outside any. */
+export function modalDepth(t: Tree, id: number): number {
+  let depth = 0;
+  let cur = openModalAbove(t, id);
+  while (cur >= 0) { depth++; cur = openModalAbove(t, cur); }
+  return depth;
+}
+
+/** The open modal on top of the others, or -1: one that holds no other open
+ *  modal (a modal opened from inside another sits above it), and of several
+ *  such, the last in document order. The arena is built children first, so
+ *  a holder always comes after what it holds; among modals that hold none of
+ *  the others, arena order is document order. */
+export function topModal(t: Tree): number {
+  let top = -1;
+  const holds: boolean[] = [];
+  for (let i = 0; i < t.nodes.length; i++) holds.push(false);
+  for (let i = 0; i < t.nodes.length; i++) {
+    const n = t.nodes[i]!;
+    if (n.tag !== TAG_MODAL || n.dismissed) continue;
+    const up = openModalAbove(t, i);
+    if (up >= 0) holds[up] = true;
+  }
+  for (let i = 0; i < t.nodes.length; i++) {
+    const n = t.nodes[i]!;
+    if (n.tag === TAG_MODAL && !n.dismissed && !holds[i]!) top = i;
+  }
+  return top;
 }
 
 /** Hit test the whole window: open popovers first, the most recent on top,
@@ -162,7 +194,7 @@ export function hitTop(t: Tree, px: number, py: number): number {
   for (let i = t.nodes.length - 1; i >= 0; i--) {
     const n = t.nodes[i]!;
     if (n.tag !== TAG_POPOVER || n.dismissed) continue;
-    if (modal >= 0 && modalOf(t, i) < 0) continue;
+    if (modal >= 0 && modalOf(t, i) !== modal) continue;
     const hit = hitTest(t, i, px, py, 0);
     if (hit >= 0) return hit;
   }
@@ -723,9 +755,10 @@ function cycleFocus(io: Input, order: string[], backwards: boolean): void {
 export function settlePopovers(from: Tree, to: Tree, io: Input): boolean {
   const was = io.focusKey;
   let fired = false;
-  // A modal that has just opened remembers what had the keyboard and takes
-  // it for its first control, or leaves nothing focused if it has none, so
-  // no key reaches the window behind it.
+  // A modal that has just opened remembers what had the keyboard. If it is
+  // now the top one it takes the keyboard for its first control, or leaves
+  // nothing focused if it has none, so no key reaches the window behind it.
+  let opened = false;
   for (let i = 0; i < to.nodes.length; i++) {
     const n = to.nodes[i]!;
     if (n.tag !== TAG_MODAL || n.dismissed || n.key.length === 0) continue;
@@ -733,7 +766,11 @@ export function settlePopovers(from: Tree, to: Tree, io: Input): boolean {
     forgetModal(io, n.key);
     io.modalKeys.push(n.key);
     io.modalReturns.push(was);
-    const items = modalItems(to, i);
+    opened = true;
+  }
+  const top = topModal(to);
+  if (opened && top >= 0 && findByKey(from, to.nodes[top]!.key) < 0) {
+    const items = modalItems(to, top);
     io.focusKey = items.length > 0 ? items[0]! : "";
   }
   for (let i = 0; i < to.nodes.length; i++) {
@@ -758,15 +795,23 @@ export function settlePopovers(from: Tree, to: Tree, io: Input): boolean {
   // A modal that has gone gives the keyboard back to what had it before it
   // opened, or to nothing if that is gone too -- unless focus has already
   // moved out of the modal to something that is still there.
+  let closed = false;
   for (let i = 0; i < from.nodes.length; i++) {
     const n = from.nodes[i]!;
     if (n.tag !== TAG_MODAL || n.key.length === 0) continue;
     if (findByKey(to, n.key) >= 0) continue;
+    closed = true;
     const back = forgetModal(io, n.key);
     const focused = findByKey(from, io.focusKey);
     const moved = focused >= 0 && modalOf(from, focused) !== i && findByKey(to, io.focusKey) >= 0;
     if (moved) continue;
     io.focusKey = findByKey(to, back) >= 0 ? back : "";
+  }
+  // With a modal still open the keyboard stays in the one on top: what had
+  // focus before the closed one opened may be behind it.
+  if (closed && top >= 0 && modalOf(to, findByKey(to, io.focusKey)) !== top) {
+    const items = modalItems(to, top);
+    io.focusKey = items.length > 0 ? items[0]! : "";
   }
   return fired || io.focusKey !== was;
 }

@@ -26,7 +26,7 @@ import {
   floats
 } from "./dom.js";
 import {
-  caretText, fieldFirstLine, fieldLineOf, hasSelection, input, modalOf, selEnd, selStart
+  caretText, fieldFirstLine, fieldLineOf, hasSelection, input, modalDepth, modalOf, selEnd, selStart
 } from "./events.js";
 import { fieldRows, lineLeft, trimEnd } from "./layout.js";
 import { get, lineHeight, width } from "./fonts.js";
@@ -298,26 +298,38 @@ export function paint(t: Tree, win: number, w: number, h: number, bg: Color, swa
   if (t.root >= 0) paintNode(t, win, t.root, 0, new ClipRect(0, 0, w, h), 1);
   clipClear(win);
   // The layers above the tree: popovers outside any modal, then each open
-  // modal on its scrim, in tree order, then the popovers opened inside one.
-  paintPopovers(t, win, w, h, false);
+  // modal on its scrim with the popovers opened inside it. A modal opened
+  // from inside another comes after it, so it and its scrim cover the one
+  // it was opened from; modals at the same depth go in document order, the
+  // arena's order for modals that do not hold one another.
+  paintPopovers(t, win, w, h, -1);
+  let deepest = -1;
+  const depths: number[] = [];
   for (let i = 0; i < t.nodes.length; i++) {
     const n = t.nodes[i]!;
-    if (n.tag !== TAG_MODAL || n.dismissed) continue;
-    const c = n.scrim;
-    if (c.a > 0) fillRect(win, 0, 0, w, h, c.r, c.g, c.b, c.a);
-    paintNode(t, win, i, 0, new ClipRect(0, 0, w, h), 1);
-    clipClear(win);
+    const d = n.tag === TAG_MODAL && !n.dismissed ? modalDepth(t, i) : -1;
+    depths.push(d);
+    if (d > deepest) deepest = d;
   }
-  paintPopovers(t, win, w, h, true);
+  for (let d = 0; d <= deepest; d++) {
+    for (let i = 0; i < t.nodes.length; i++) {
+      if (depths[i] !== d) continue;
+      const c = t.nodes[i]!.scrim;
+      if (c.a > 0) fillRect(win, 0, 0, w, h, c.r, c.g, c.b, c.a);
+      paintNode(t, win, i, 0, new ClipRect(0, 0, w, h), 1);
+      clipClear(win);
+      paintPopovers(t, win, w, h, i);
+    }
+  }
   if (swap) present(win);
 }
 
-/** The open popovers that sit inside a modal, or those that do not. */
-function paintPopovers(t: Tree, win: number, w: number, h: number, inModal: boolean): void {
+/** The open popovers whose nearest modal is `modal`; -1 for those in none. */
+function paintPopovers(t: Tree, win: number, w: number, h: number, modal: number): void {
   for (let i = 0; i < t.nodes.length; i++) {
     const n = t.nodes[i]!;
     if (n.tag !== TAG_POPOVER || n.dismissed) continue;
-    if ((modalOf(t, i) >= 0) !== inModal) continue;
+    if (modalOf(t, i) !== modal) continue;
     paintNode(t, win, i, 0, new ClipRect(0, 0, w, h), 1);
     clipClear(win);
   }

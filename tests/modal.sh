@@ -91,5 +91,28 @@ check "a press outside closes the menu, then the dialog" "$(events "$out")" "ope
 out=$(drive "click:@ask|key:27|resize:320,240|click:@bg")
 check "the background works once the dialog is gone" "$(events "$out")" "open;dismiss;bg;"
 
+# A modal opened from inside another: 100x32, red, centred at (110,104),
+# above the outer one (200x64, purple, at (60,88)) and its own scrim.
+out=$(drive "click:@nest|click:@o-in|shot:$test_root/nested.bmp|key:9|resize:320,240|click:@i1|resize:320,240")
+check "the inner modal takes presses, Tab stays in it" "$(events "$out")" "nest;o-in;i1;"
+check "the inner modal is painted over the outer one, and both scrims over the window" \
+  "$(px "$test_root/nested.bmp" 112 106)/$(px "$test_root/nested.bmp" 62 90)/$(px "$test_root/nested.bmp" 300 20)" \
+  "A02020/301850/343434"
+check "focus went into the inner modal and back to the outer one" "$(frames "$out")" ";nest;o1;o-in;i1;o-in;"
+
+# Escape closes only the inner modal; the outer one keeps the keyboard, and
+# a second Escape closes it and gives focus back to its trigger.
+out=$(drive "click:@nest|click:@o-in|key:27|resize:320,240|key:9|resize:320,240|key:27|resize:320,240")
+check "escape closes the inner modal, then the outer" "$(events "$out")" "nest;o-in;inner-dismiss;outer-dismiss;"
+check "focus returns into the outer modal, then to nest" "$(frames "$out")" ";nest;o1;o-in;i1;o-in;o1;nest;"
+
+# Two modals opened together: the later one is on top and takes the
+# keyboard. Once it is closed, focus goes into the one still open, not back
+# to the trigger behind it, so Return answers it.
+out=$(drive "click:@two|resize:320,240|key:27|resize:320,240|key:13|resize:320,240")
+check "two modals: the later one is closed first, then Return reaches the other" \
+  "$(events "$out")" "two;side-dismiss;o1;"
+check "focus goes to the top modal, then into the one left open" "$(frames "$out")" ";two;s1;o1;"
+
 echo "modal: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
