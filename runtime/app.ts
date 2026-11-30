@@ -16,7 +16,7 @@
 // it at top level runs first. When the last window closes, the process exits,
 // even if a server is still listening.
 
-import { Color, Node, TAG_SCROLL, Tree, floats, rgb } from "./dom.js";
+import { Color, Node, TAG_SCROLL, Tree, rgb } from "./dom.js";
 import {
   CARET_END,
   Dispatch,
@@ -31,6 +31,8 @@ import {
   mouseDown,
   mouseMove,
   mouseUp,
+  pointerLeft,
+  screenOrigin,
   contextPress,
   hovering,
   onPaste,
@@ -632,21 +634,14 @@ function drivePointX(t: Tree, arg: string, verb: string): number {
 
 function drivePointY(t: Tree, arg: string): number {
   if (arg.charAt(0) !== "@") return parseInt(arg.substring(arg.indexOf(",") + 1), 10);
-  const node = t.node(findByKey(t, driveKey(arg)));
-  let scrolled = 0;
-  let up = node.parent;
-  while (up >= 0) {
-    const parent = t.node(up);
-    // A popover or a modal is placed against the window.
-    if (floats(parent.tag)) break;
-    if (parent.tag === TAG_SCROLL) scrolled += parent.scrollY;
-    up = parent.parent;
-  }
+  const id = findByKey(t, driveKey(arg));
+  const node = t.node(id);
+  const top = screenOrigin(t, id).y;
   if (arg.charAt(arg.length - 1) === "$" && node.lines.length > 0) {
     const lh = fontLineHeight(node.style.fontSize, node.style.bold);
-    return Math.floor(node.y + node.style.padTop + (node.lines.length - 0.5) * lh - scrolled);
+    return Math.floor(top + node.style.padTop + (node.lines.length - 0.5) * lh);
   }
-  return Math.floor(node.y + node.h / 2 - scrolled);
+  return Math.floor(top + node.h / 2);
 }
 
 /** How often the loop wakes while a key is held, so SDL, which generates key
@@ -782,6 +777,7 @@ export async function runLoop(): Promise<void> {
         if (io.hoverKey.length > 0) { io.hoverKey = ""; out.redraw = true; }
         if (type === EV_MOUSE_LEAVE) {
           io.pointerOut = true;
+          pointerLeft(t, io, out);
           if (io.hoverTrail.length > 0) { io.hoverTrail = ""; out.redraw = true; }
         }
       }
@@ -853,6 +849,9 @@ export async function runLoop(): Promise<void> {
         mouseUp(t, io, out, parseInt(p[2]!, 10), parseInt(p[3]!, 10));
       } else if (verb === "wheel") {
         wheel(t, io, out, parseInt(arg, 10));
+      } else if (verb === "leave") {
+        // The pointer goes out of the window, as the compositor reports it.
+        handle(EV_MOUSE_LEAVE, active.handle, 0, 0, 0, "");
       } else if (verb === "move") {
         // "move:x,y" or "move:@key": the pointer goes there, as hovering does.
         mouseMove(t, io, out, drivePointX(t, arg, "move"), drivePointY(t, arg));

@@ -11,6 +11,8 @@
 // parent — the arena owns every node exactly once, and `parent` is a number.
 // This is also why we do not ship React's fiber tree: it is a cyclic pointer mesh.
 
+import { Graphics } from "./graphics.js";
+
 export const TAG_BOX = 0;
 export const TAG_TEXT = 1;
 export const TAG_BUTTON = 2;
@@ -19,6 +21,7 @@ export const TAG_SCROLL = 4;
 export const TAG_SPACER = 5;
 export const TAG_IMAGE = 6;
 export const TAG_VIDEO = 7;
+export const TAG_CANVAS = 8;
 export const TAG_POPOVER = 9;
 export const TAG_MODAL = 10;
 
@@ -211,6 +214,9 @@ export class Node {
   onContext: number = -1;    // index into Tree.contextHandlers (secondary button)
   onInput: number = -1;      // index into Tree.inputHandlers
   onSubmit: number = -1;     // index into Tree.submitHandlers (Return in a field)
+  onDraw: number = -1;       // index into Tree.drawHandlers (a canvas's drawing)
+  onPointer: number = -1;    // index into Tree.pointerHandlers (the pointer over a canvas)
+  onCanvasClick: number = -1; // index into Tree.canvasClickHandlers (a click on a canvas)
   focusable: boolean = false;
 
   /** Native image handle for TAG_IMAGE, -1 before it has been resolved. */
@@ -253,6 +259,9 @@ export class Tree {
   submitHandlers: (() => void)[] = [];
   spanHandlers: ((index: number) => void)[] = [];
   contextHandlers: (() => void)[] = [];
+  drawHandlers: ((g: Graphics) => void)[] = [];
+  pointerHandlers: ((x: number, y: number, inside: boolean) => void)[] = [];
+  canvasClickHandlers: ((x: number, y: number) => void)[] = [];
   root: number = -1;
 
   create(tag: number, style: Style): number {
@@ -299,6 +308,23 @@ export class Tree {
     this.node(id).onContext = this.contextHandlers.length - 1;
   }
 
+  onDraw(id: number, fn: (g: Graphics) => void): void {
+    this.drawHandlers.push(fn);
+    this.node(id).onDraw = this.drawHandlers.length - 1;
+  }
+
+  onPointer(id: number, fn: (x: number, y: number, inside: boolean) => void): void {
+    this.pointerHandlers.push(fn);
+    this.node(id).onPointer = this.pointerHandlers.length - 1;
+  }
+
+  /** A click on a canvas, at where it landed in the canvas. It makes the
+   *  canvas a click target but not a Tab stop. */
+  onCanvasClick(id: number, fn: (x: number, y: number) => void): void {
+    this.canvasClickHandlers.push(fn);
+    this.node(id).onCanvasClick = this.canvasClickHandlers.length - 1;
+  }
+
   onDismiss(id: number, fn: () => void): void {
     this.dismissHandlers.push(fn);
     this.node(id).onDismiss = this.dismissHandlers.length - 1;
@@ -314,6 +340,9 @@ export class Tree {
     this.submitHandlers = [];
     this.spanHandlers = [];
     this.contextHandlers = [];
+    this.drawHandlers = [];
+    this.pointerHandlers = [];
+    this.canvasClickHandlers = [];
     this.root = -1;
   }
 }

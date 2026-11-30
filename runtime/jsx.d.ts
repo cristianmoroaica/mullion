@@ -224,6 +224,20 @@ interface ModalProps extends BaseProps {
   children?: MullionElement | MullionElement[] | (MullionElement | MullionElement[])[];
 }
 
+/** A box the app draws into with a small path API: wedges, rings, lines and
+ *  text, antialiased, in the canvas's own logical pixels. `draw` runs every
+ *  time the canvas is painted and is clipped to its box. `onPointer` hears
+ *  the pointer over it at canvas-local coordinates, and once with `inside`
+ *  false when it leaves; `onClick` hears a click on it, at where it landed.
+ *  Padding and border do not move the coordinates: (0, 0) is the box's top
+ *  left. */
+interface CanvasProps extends BaseProps {
+  key: string;
+  draw: (g: import("./graphics.js").Graphics) => void;
+  onPointer?: (x: number, y: number, inside: boolean) => void;
+  onClick?: (x: number, y: number) => void;
+}
+
 declare namespace JSX {
   type Element = MullionElement;
   interface ElementChildrenAttribute { children: {} }
@@ -240,5 +254,6 @@ declare namespace JSX {
     video: VideoProps;
     popover: PopoverProps;
     modal: ModalProps;
+    canvas: CanvasProps;
   }
 }

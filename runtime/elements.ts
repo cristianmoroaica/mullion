@@ -15,7 +15,7 @@ import {
   DIR_ROW, JUSTIFY_BETWEEN, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_START,
   FIT_CONTAIN, FIT_COVER, FIT_FILL,
   POS_ABSOLUTE, POS_STATIC,
-  Style, TAG_BOX, TAG_BUTTON, TAG_IMAGE, TAG_INPUT, TAG_MODAL, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT,
+  Style, TAG_BOX, TAG_BUTTON, TAG_CANVAS, TAG_IMAGE, TAG_INPUT, TAG_MODAL, TAG_POPOVER, TAG_VIDEO, TAG_SCROLL, TAG_TEXT,
   TextSpan, Tree, hexColor
 } from "./dom.js";
 import {
@@ -24,6 +24,7 @@ import {
 } from "./native.js";
 import { fontScale } from "./fonts.js";
 import { Player, loop as mediaLoopPlayer } from "./media.js";
+import { Graphics } from "./graphics.js";
 
 let current: Tree = new Tree();
 
@@ -156,6 +157,24 @@ export function button(style: Style, key: string, label: string, onClick: () => 
   t.node(id).text = label;
   attach(id, key, []);
   t.onClick(id, onClick);
+  return id;
+}
+
+/** A box the app draws into: `draw` gets a Graphics in the canvas's own
+ *  logical pixels each time it is painted, clipped to the box. `onPointer`
+ *  hears the pointer moving over it, at canvas-local coordinates, and once
+ *  more with `inside` false when it leaves; `onClick` hears a press and
+ *  release on it, at where it was released. The key is what lets the runtime
+ *  follow the pointer across renders, so a canvas needs one. */
+export function canvas(style: Style, key: string, draw: (g: Graphics) => void,
+                       onPointer: ((x: number, y: number, inside: boolean) => void) | null,
+                       onClick: ((x: number, y: number) => void) | null): number {
+  if (key.length === 0) throw new Error("mullion: <canvas> needs a key");
+  const t = current;
+  const id = attach(t.create(TAG_CANVAS, style), key, []);
+  t.onDraw(id, draw);
+  if (onPointer !== null) t.onPointer(id, onPointer);
+  if (onClick !== null) t.onCanvasClick(id, onClick);
   return id;
 }
 

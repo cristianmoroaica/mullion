@@ -27,7 +27,7 @@ function isElementType(name: ts.EntityName): boolean {
 
 /** Runtime helpers the generated module may need; only the used ones are imported. */
 const ELEMENT_HELPERS = new Set([
-  "box", "scroll", "text", "button", "input", "inputSubmit", "spacer", "image", "imageOnError", "video", "loopVideo", "popover", "modal", "styleOf", "kids",
+  "box", "scroll", "text", "button", "input", "inputSubmit", "spacer", "image", "imageOnError", "video", "loopVideo", "popover", "modal", "canvas", "styleOf", "kids",
   "alignOf", "justifyOf", "positionOf", "fitOf", "emptyStyle", "richText", "contextBox", "noSpans"
 ]);
 const DOM_HELPERS = new Set(["rgb", "rgba", "hexColor"]);
@@ -398,6 +398,13 @@ export class Lowerer {
          this.attrValue(a.get("scrim")) ?? f.createStringLiteral("#00000080"),
          this.childrenExpr(children),
          this.requireString(a.get("onDismiss"), open, "onDismiss handler")]);
+    }
+    if (tag === "canvas") {
+      return f.createCallExpression(this.useElement("canvas"), undefined,
+        [style, this.requireString(a.get("key"), open, "key"),
+         this.requireString(a.get("draw"), open, "draw handler"),
+         this.attrValue(a.get("onPointer")) ?? f.createNull(),
+         this.attrValue(a.get("onClick")) ?? f.createNull()]);
     }
     if (tag === "video" && a.get("src") !== undefined) {
       return f.createCallExpression(this.useElement("loopVideo"), undefined,

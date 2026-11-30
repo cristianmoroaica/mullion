@@ -9,7 +9,7 @@
 // rebuilt from scratch on every render — an index would point at a different
 // node one frame later.
 
-import { DIR_ROW, Node, TAG_INPUT, TAG_MODAL, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree, floats } from "./dom.js";
+import { DIR_ROW, Node, TAG_CANVAS, TAG_INPUT, TAG_MODAL, TAG_POPOVER, TAG_SCROLL, TAG_TEXT, Tree, floats } from "./dom.js";
 import { CURSOR_DEFAULT, CURSOR_POINTER, clipboardGet, clipboardSet, setCursor } from "./native.js";
 import { lineHeight, width } from "./fonts.js";
 import { fieldRows, lineLeft, trimEnd } from "./layout.js";
@@ -28,6 +28,11 @@ export class Input {
   /** The span of a rich text that was pressed, or -1: it is clicked when the
    *  release lands on it too. */
   pressedSpan: number = -1;
+  /** The canvas the pointer was last reported over, by key, and where in it:
+   *  what it hears once more, with `inside` false, when the pointer leaves. */
+  pointerCanvas: string = "";
+  pointerX: number = 0;
+  pointerY: number = 0;
 
   // --- text selection, in UTF-16 offsets into the focused node's value.
   /** Where the caret sits. */
@@ -219,7 +224,7 @@ export function popoverAncestor(t: Tree, id: number): number {
 function clickableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
-    if (t.node(cur).onClick >= 0) return cur;
+    if (t.node(cur).onClick >= 0 || t.node(cur).onCanvasClick >= 0) return cur;
     // A popover or a modal is a boundary: a press inside it never reaches
     // the row it was declared in.
     if (floats(t.node(cur).tag)) return -1;
@@ -234,7 +239,7 @@ function focusableAncestor(t: Tree, id: number): number {
   let cur = id;
   while (cur >= 0) {
     const node = t.node(cur);
-    if (node.onClick >= 0 || node.onInput >= 0 || node.selectable) return cur;
+    if (node.onClick >= 0 || node.onCanvasClick >= 0 || node.onInput >= 0 || node.selectable) return cur;
     if (floats(node.tag)) return -1;
     cur = node.parent;
   }
@@ -459,6 +464,46 @@ function scrolledAbove(t: Tree, n: Node): number {
   return scrolled;
 }
 
+/** Where a node is in the window. */
+export class ScreenPoint {
+  x: number; y: number;
+  constructor(x: number, y: number) { this.x = x; this.y = y; }
+}
+
+/** Where node `id`'s top left is on screen: its laid-out place moved up by
+ *  the scroll views around it, up to the popover or modal it is in. */
+export function screenOrigin(t: Tree, id: number): ScreenPoint {
+  const n = t.node(id);
+  return new ScreenPoint(n.x, n.y - scrolledAbove(t, n));
+}
+
+/** Tell the canvas the pointer was over that it has left, once. */
+export function pointerLeft(t: Tree, io: Input, out: Dispatch): void {
+  if (io.pointerCanvas.length === 0) return;
+  const id = findByKey(t, io.pointerCanvas);
+  io.pointerCanvas = "";
+  if (id < 0 || t.node(id).tag !== TAG_CANVAS || t.node(id).onPointer < 0) return;
+  t.pointerHandlers[t.node(id).onPointer]!(io.pointerX, io.pointerY, false);
+  out.redraw = true;
+}
+
+/** Report the pointer at window (x, y), over node `hit`, to the canvas it
+ *  is over, in that canvas's coordinates, and to the one it has left. */
+function trackCanvas(t: Tree, io: Input, out: Dispatch, hit: number, x: number, y: number): void {
+  const over = hit >= 0 && t.node(hit).tag === TAG_CANVAS && t.node(hit).onPointer >= 0 ? hit : -1;
+  const key = over >= 0 ? t.node(over).key : "";
+  if (io.pointerCanvas.length > 0 && io.pointerCanvas !== key) pointerLeft(t, io, out);
+  if (over < 0) return;
+  const at = screenOrigin(t, over);
+  const lx = x - at.x, ly = y - at.y;
+  if (io.pointerCanvas === key && io.pointerX === lx && io.pointerY === ly) return;
+  io.pointerCanvas = key;
+  io.pointerX = lx;
+  io.pointerY = ly;
+  t.pointerHandlers[t.node(over).onPointer]!(lx, ly, true);
+  out.redraw = true;
+}
+
 /** The offset in a rich text nearest the point: its line by height, then the
  *  nearest gap between characters on it, never past the line's last
  *  character. */
@@ -601,6 +646,13 @@ export function mouseUp(t: Tree, io: Input, out: Dispatch, x: number, y: number)
   if (target >= 0 && t.node(target).key === io.pressedKey) {
     const h = t.node(target).onClick;
     if (h >= 0) { t.clickHandlers[h]!(); out.redraw = true; }
+    const c = t.node(target).onCanvasClick;
+    if (c >= 0) {
+      // Where it was released, in the canvas's own coordinates.
+      const at = screenOrigin(t, target);
+      t.canvasClickHandlers[c]!(x - at.x, y - at.y);
+      out.redraw = true;
+    }
   }
   io.pressedKey = "";
   io.selecting = false;
@@ -612,6 +664,7 @@ export function mouseMove(t: Tree, io: Input, out: Dispatch, x: number, y: numbe
   io.pointerOut = false;
   if (t.root < 0) return;
   if (refreshHover(t, io)) out.redraw = true;
+  trackCanvas(t, io, out, hitTop(t, x, y), x, y);
 
   if (io.selecting) {
     const focused = findByKey(t, io.focusKey);
@@ -660,7 +713,12 @@ export function wheel(t: Tree, io: Input, out: Dispatch, dyX100: number): void {
   let next = node.scrollY - Math.floor(dyX100 * 3 * s.fontSize / 100);
   if (next < 0) next = 0;
   if (next > max) next = max > 0 ? max : 0;
-  if (next !== node.scrollY) { node.scrollY = next; out.redraw = true; }
+  if (next !== node.scrollY) {
+    node.scrollY = next;
+    out.redraw = true;
+    // What scrolled under the pointer is under it now, as if it had moved.
+    if (!io.pointerOut) trackCanvas(t, io, out, hitTop(t, io.mouseX, io.mouseY), io.mouseX, io.mouseY);
+  }
 }
 
 export const KEY_TAB = 9;

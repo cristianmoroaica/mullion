@@ -101,6 +101,10 @@ echo "rounded"
 bash tests/rounded.sh || status=1
 
 echo
+echo "canvas"
+bash tests/canvas.sh || status=1
+
+echo
 echo "media"
 ./tests/media.sh || status=1
 

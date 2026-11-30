@@ -3482,6 +3482,44 @@ int mu_stroke_rect(int win, int x, int y, int w, int h, int thickness,
   return MU_OK;
 }
 
+// Triangles from a canvas, in one colour. `data` is packed little-endian
+// float32 triples (x, y, coverage) in window logical pixels, three vertices
+// per triangle; a trailing partial triangle is ignored. Each vertex takes the
+// colour at `a * coverage`, so a fringe whose outer side has coverage 0 fades
+// the shape out over it, the way mu_image_draw_round smooths its rim. Drawn
+// under the window's current clip and scale. The vertex buffer is kept and
+// only grows, so a canvas redrawn every frame allocates nothing.
+static SDL_Vertex *g_tri_verts;
+static size_t      g_tri_cap;
+
+int mu_draw_triangles(int win, const uint8_t *data, size_t len,
+                      uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  MuWin *s = win_of(win);
+  if (!s) return MU_ERR_HANDLE;
+  size_t n = len / 12;
+  n -= n % 3;
+  if (n == 0 || a == 0 || !data) return MU_OK;
+  if (n > (size_t)0x7fffffff) return MU_ERR_ARG;
+  if (n > g_tri_cap) {
+    size_t want = g_tri_cap ? g_tri_cap : 768;
+    while (want < n) want *= 2;
+    SDL_Vertex *grown = realloc(g_tri_verts, want * sizeof(SDL_Vertex));
+    if (!grown) return MU_ERR_LIMIT;
+    g_tri_verts = grown;
+    g_tri_cap = want;
+  }
+  const float fr = (float)r / 255.0f, fg = (float)g / 255.0f, fb = (float)b / 255.0f;
+  const float fa = (float)a / 255.0f;
+  for (size_t i = 0; i < n; i++) {
+    float xyc[3];
+    memcpy(xyc, data + i * 12, sizeof(xyc));
+    float cover = xyc[2] < 0.0f ? 0.0f : (xyc[2] > 1.0f ? 1.0f : xyc[2]);
+    g_tri_verts[i] = (SDL_Vertex){ { xyc[0], xyc[1] }, { fr, fg, fb, fa * cover }, { 0.0f, 0.0f } };
+  }
+  SDL_SetRenderDrawBlendMode(s->r, SDL_BLENDMODE_BLEND);
+  return SDL_RenderGeometry(s->r, NULL, g_tri_verts, (int)n, NULL, 0) ? MU_OK : MU_ERR_PLATFORM;
+}
+
 // Clipping is what makes scroll containers and overflow:hidden possible.
 // Passing w or h <= 0 clears the clip instead of setting an empty one.
 int mu_clip_set(int win, int x, int y, int w, int h) {

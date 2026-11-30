@@ -14,6 +14,7 @@ import {
   FIT_COVER,
   FIT_FILL,
   TAG_BUTTON,
+  TAG_CANVAS,
   TAG_IMAGE,
   TAG_INPUT,
   TAG_MODAL,
@@ -30,6 +31,7 @@ import {
 } from "./events.js";
 import { fieldRows, lineLeft, trimEnd } from "./layout.js";
 import { get, lineHeight, width } from "./fonts.js";
+import { Graphics } from "./graphics.js";
 import {
   clear,
   clipClear,
@@ -142,6 +144,17 @@ function paintNode(t: Tree, win: number, id: number, offsetY: number, clip: Clip
         blit(win, node.tag, node.image, boxX + Math.floor((boxW - dw) / 2),
              boxY + Math.floor((boxH - dh) / 2), dw, dh, 0, 0, 0, 0, s.radius, fade(255));
       }
+    }
+  }
+
+  // A canvas draws itself, in its own coordinates from its top left, and
+  // nothing it draws may reach past its box.
+  if (node.tag === TAG_CANVAS && node.onDraw >= 0) {
+    const box = intersect(clip, new ClipRect(x, y, node.w, node.h));
+    if (box.w > 0 && box.h > 0) {
+      clipSet(win, box.x, box.y, box.w, box.h);
+      t.drawHandlers[node.onDraw]!(new Graphics(win, x, y, a));
+      restoreClip(win, clip);
     }
   }
 

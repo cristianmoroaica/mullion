@@ -20,6 +20,7 @@ import { layout, wrap, wrapStats } from "../../runtime/layout.js";
 import { init, quit } from "../../runtime/native.js";
 import { lineHeight, width as textWidth } from "../../runtime/fonts.js";
 import { keyRepeats, loopTimeout } from "../../runtime/app.js";
+import { arcSegments, fillTriangles, strokeTriangles } from "../../runtime/graphics.js";
 
 let passed = 0;
 let failed = 0;
@@ -801,6 +802,152 @@ function testScrollAbsorbsSoSiblingsSurvive(): void {
      t.node(list).h > 0 && t.node(list).h <= 300 - 40 - 56);
 }
 
+// ---- canvas geometry: arcs, fills and strokes as triangles with a fringe
+
+/** How much the triangles cover: each one's area times its mean coverage,
+ *  which is what coverage interpolated across it adds up to. With the
+ *  fringe straddling the outline this is the shape's own area, give or take
+ *  what rounding its corners costs. */
+function coveredArea(tris: number[]): number {
+  let area = 0;
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    const ax = tris[i]!, ay = tris[i + 1]!;
+    const bx = tris[i + 3]!, by = tris[i + 4]!;
+    const cx = tris[i + 6]!, cy = tris[i + 7]!;
+    const mean = (tris[i + 2]! + tris[i + 5]! + tris[i + 8]!) / 3;
+    area += Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2 * mean;
+  }
+  return area;
+}
+
+/** How many fully covered triangles have their middle outside `poly`. */
+function solidOutside(tris: number[], poly: number[]): number {
+  let outside = 0;
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    if (tris[i + 2]! !== 1 || tris[i + 5]! !== 1 || tris[i + 8]! !== 1) continue;
+    const cx = (tris[i]! + tris[i + 3]! + tris[i + 6]!) / 3;
+    const cy = (tris[i + 1]! + tris[i + 4]! + tris[i + 7]!) / 3;
+    if (!insidePolygon(cx, cy, poly)) outside++;
+  }
+  return outside;
+}
+
+/** The farthest any vertex of coverage 0, where the fringe fades out, lies
+ *  from the outline `poly`; -1 if there is none. */
+function fringeReach(tris: number[], poly: number[]): number {
+  let worst = -1;
+  for (let i = 0; i + 2 < tris.length; i += 3) {
+    if (tris[i + 2]! !== 0) continue;
+    const d = outlineDistance(tris[i]!, tris[i + 1]!, poly);
+    if (d > worst) worst = d;
+  }
+  return worst;
+}
+
+function segmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+  if (t < 0) t = 0;
+  if (t > 1) t = 1;
+  const qx = ax + t * dx - px, qy = ay + t * dy - py;
+  return Math.sqrt(qx * qx + qy * qy);
+}
+
+/** How far the point is from the closed outline `poly` (x,y pairs). */
+function outlineDistance(px: number, py: number, poly: number[]): number {
+  let best = 1e9;
+  const n = poly.length / 2;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const d = segmentDistance(px, py, poly[2 * i]!, poly[2 * i + 1]!, poly[2 * j]!, poly[2 * j + 1]!);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function insidePolygon(px: number, py: number, poly: number[]): boolean {
+  let inside = false;
+  const n = poly.length / 2;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = poly[2 * i]!, yi = poly[2 * i + 1]!, xj = poly[2 * j]!, yj = poly[2 * j + 1]!;
+    if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function testArcSegments(): void {
+  ok("a small full circle has at least 8 segments, got " + String(arcSegments(10, 2 * Math.PI)),
+     arcSegments(10, 2 * Math.PI) >= 8);
+  ok("a large circle has more segments than a small one",
+     arcSegments(200, 2 * Math.PI) > arcSegments(10, 2 * Math.PI));
+  ok("a tiny sweep still has 2 segments", arcSegments(50, 0.001) >= 2);
+  // Every chord stays within a quarter pixel of the arc.
+  const radii = [3, 10, 40, 80, 200, 600];
+  let worst = 0;
+  for (let i = 0; i < radii.length; i++) {
+    const r = radii[i]!;
+    const n = arcSegments(r, 2 * Math.PI);
+    const dev = r * (1 - Math.cos(Math.PI / n));
+    if (dev > worst) worst = dev;
+  }
+  ok("each chord deviates under 0.25 px, worst " + String(worst), worst < 0.25);
+}
+
+function testFillSquare(): void {
+  const sq = [0, 0, 10, 0, 10, 10, 0, 10];
+  const tris = fillTriangles(sq);
+  ok("fill emits whole triangles of x,y,coverage", tris.length > 0 && tris.length % 9 === 0);
+  const area = coveredArea(tris);
+  ok("a 10 px square covers 100, got " + String(area), Math.abs(area - 100) <= 0.3);
+  eq("no fully covered part of the square lies outside it", solidOutside(tris, sq), 0);
+  const reach = fringeReach(tris, sq);
+  ok("the square's fringe fades out within 0.5 px of its outline, worst " + String(reach),
+     reach > 0 && reach <= 0.5 + 1e-6);
+  // The same square wound the other way is the same shape.
+  const back = coveredArea(fillTriangles([0, 0, 0, 10, 10, 10, 10, 0]));
+  ok("winding does not change the area, got " + String(back), Math.abs(back - area) <= 1e-6);
+  // A sliver too thin to keep a body inside its fringe is still drawn.
+  const sliver = [0, 0, 10, 0, 10, 0.6, 0, 0.6];
+  const thin = fillTriangles(sliver);
+  ok("a 0.6 px sliver is drawn, covering at least its area, got " + String(coveredArea(thin)),
+     coveredArea(thin) >= 6);
+  ok("the sliver's fringe stays within 0.5 px, worst " + String(fringeReach(thin, sliver)),
+     fringeReach(thin, sliver) <= 0.5 + 1e-6);
+}
+
+function testFillConcave(): void {
+  const ell = [0, 0, 20, 0, 20, 10, 10, 10, 10, 20, 0, 20];
+  const tris = fillTriangles(ell);
+  eq("no fully covered part of an L lies outside it", solidOutside(tris, ell), 0);
+  ok("the L covers 300, got " + String(coveredArea(tris)), Math.abs(coveredArea(tris) - 300) <= 0.5);
+  const reach = fringeReach(tris, ell);
+  ok("the L's fringe hugs its outline, worst " + String(reach), reach > 0 && reach <= 0.5 + 1e-6);
+}
+
+function testStroke(): void {
+  const butt = coveredArea(strokeTriangles([0, 0, 10, 0], false, 2, "butt"));
+  ok("a butt stroke 10 long and 2 wide covers 20, got " + String(butt), Math.abs(butt - 20) <= 0.3);
+  const round = coveredArea(strokeTriangles([0, 0, 10, 0], false, 2, "round"));
+  ok("round caps add a circle, got " + String(round), Math.abs(round - (20 + Math.PI)) <= 0.4);
+  // A bent line: the corner is covered once, not twice, so a translucent
+  // stroke shows no darker joint. The L of two 10 px arms, 2 px wide, covers
+  // two 10x2 bands less their shared corner square, plus the round join's
+  // quarter circle outside it.
+  const bent = coveredArea(strokeTriangles([0, 0, 10, 0, 10, 10], false, 2, "butt"));
+  const want = 10 * 2 + 10 * 2 - 1 + Math.PI / 4;
+  ok("a bent stroke covers its corner once, got " + String(bent) + " want " + String(want),
+     Math.abs(bent - want) <= 0.4);
+  // A closed square outline: a 2 px band around a 10 px square.
+  const ring = coveredArea(strokeTriangles([0, 0, 10, 0, 10, 10, 0, 10], true, 2, "butt"));
+  const ringWant = 12 * 12 - 8 * 8 - 4 + Math.PI;
+  ok("a closed stroke covers its band once, got " + String(ring) + " want " + String(ringWant),
+     Math.abs(ring - ringWant) <= 0.4);
+  // A hairline is fainter, not wider.
+  const hair = coveredArea(strokeTriangles([0, 0, 10, 0], false, 0.5, "butt"));
+  ok("a 0.5 px line 10 long covers 5, got " + String(hair), Math.abs(hair - 5) <= 0.3);
+}
+
 testRowChildWrapsAtFinalWidth();
 testGrownSizedBoxMeasuresAtItsWidth();
 testWrapReuseAcrossFrames();
@@ -828,6 +975,10 @@ testSelectionReplace();
 testCaretMovement();
 testCaretClampedToValue();
 testLoopTimeout();
+testArcSegments();
+testFillSquare();
+testFillConcave();
+testStroke();
 quit();
 
 console.log("unit: " + String(passed) + " passed, " + String(failed) + " failed");

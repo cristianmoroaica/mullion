@@ -61,6 +61,7 @@ declare function muStrokeRect(win: number, x: number, y: number, w: number, h: n
                               r: number, g: number, b: number, a: number): number;
 declare function muStrokeRoundRect(win: number, x: number, y: number, w: number, h: number, radius: number,
                                    thickness: number, r: number, g: number, b: number, a: number): number;
+declare function muDrawTriangles(win: number, data: Uint8Array, r: number, g: number, b: number, a: number): number;
 declare function muClipSet(win: number, x: number, y: number, w: number, h: number): number;
 declare function muClipClear(win: number): number;
 declare function muDrawText(win: number, font: number, x: number, y: number, text: string,
@@ -330,6 +331,12 @@ export function strokeRect(win: number, x: number, y: number, w: number, h: numb
 export function strokeRoundRect(win: number, x: number, y: number, w: number, h: number, radius: number,
                                 thickness: number, r: number, g: number, b: number, a: number): void {
   check(muStrokeRoundRect(win, x, y, w, h, radius, thickness, r, g, b, a), "stroke round rect");
+}
+/** Triangles in one colour: `data` is packed little-endian float32 (x, y,
+ *  coverage) triples in window logical pixels, three vertices a triangle;
+ *  each vertex is drawn at `a * coverage`. */
+export function drawTriangles(win: number, data: Uint8Array, r: number, g: number, b: number, a: number): void {
+  check(muDrawTriangles(win, data, r, g, b, a), "draw triangles");
 }
 export function clipSet(win: number, x: number, y: number, w: number, h: number): void {
   check(muClipSet(win, x, y, w, h), "clip");
