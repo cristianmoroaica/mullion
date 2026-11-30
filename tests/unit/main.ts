@@ -20,6 +20,7 @@ import { ellipsisCut, layout, minContentW, wrap, wrapStats } from "../../runtime
 import { init, quit } from "../../runtime/native.js";
 import { ellipsisWidth, lineHeight, width as textWidth } from "../../runtime/fonts.js";
 import { keyRepeats, loopTimeout } from "../../runtime/app.js";
+import { animate, cancel as cancelTimer, tick as tickTimers, clearAll as clearTimers } from "../../runtime/timers.js";
 import { arcSegments, fillTriangles, strokeTriangles } from "../../runtime/graphics.js";
 
 let passed = 0;
@@ -29,6 +30,33 @@ function eq(name: string, actual: number, expected: number): void {
   if (actual === expected) { passed++; return; }
   failed++;
   console.log("  FAIL " + name + ": expected " + String(expected) + ", got " + String(actual));
+}
+
+// cancel() on the handle animate() returned must stop the animation at any
+// point, not only before its first frame.
+function testAnimateCancel(): void {
+  clearTimers();
+  let steps = 0;
+  let done = 0;
+  const h = animate(0, 1, 60000, 0, (_v: number) => { steps++; }, () => { done++; });
+  tickTimers();
+  tickTimers();
+  const before = steps;
+  cancelTimer(h);
+  tickTimers();
+  tickTimers();
+  ok("animate: ran before the cancel", before >= 1);
+  ok("animate: cancel after the first frame stops it", steps === before && done === 0);
+  clearTimers();
+  // A cancel from inside its own onUpdate also sticks.
+  let selfSteps = 0;
+  let self = 0;
+  self = animate(0, 1, 60000, 0, (_v: number) => { selfSteps++; cancelTimer(self); }, () => {});
+  tickTimers();
+  tickTimers();
+  tickTimers();
+  ok("animate: cancel from its own onUpdate stops it", selfSteps === 1);
+  clearTimers();
 }
 
 function ok(name: string, cond: boolean): void {
@@ -1147,6 +1175,7 @@ testNoWrapShrinksInARow();
 testWrappingTextUnchanged();
 testRichNoWrapIsOneLine();
 testEllipsisCut();
+testAnimateCancel();
 quit();
 
 console.log("unit: " + String(passed) + " passed, " + String(failed) + " failed");

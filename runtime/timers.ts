@@ -65,7 +65,9 @@ export function onFrame(fn: (nowMs: number) => void): number {
 
 export function cancel(id: number): void {
   for (let i = 0; i < entries.length; i++) {
-    if (entries[i]!.id === id) { entries[i]!.live = false; return; }
+    // No early return: inside a tick an animation's spent frame and its
+    // re-armed next frame share one id until the spent one is swept.
+    if (entries[i]!.id === id) entries[i]!.live = false;
   }
 }
 
@@ -149,7 +151,9 @@ export function animate(from: number, to: number, durationMs: number, easing: nu
                         onUpdate: (v: number) => void, onDone: () => void): number {
   const started = nowMs();
   const span = durationMs <= 0 ? 1 : durationMs;
-  let handle = 0;
+  // Every frame re-arms under the same id, so cancel() on the returned handle
+  // stops the animation at any point, not only before its first frame.
+  const handle = onFrame((t: number) => step(t));
   const step = (t: number): void => {
     let p = (t - started) / span;
     if (p < 0) p = 0;
@@ -158,9 +162,16 @@ export function animate(from: number, to: number, durationMs: number, easing: nu
       onDone();
       return;
     }
+    // Re-arm before onUpdate, so a cancel(handle) from inside onUpdate sees it.
+    rename(onFrame(step), handle);
     onUpdate(from + (to - from) * ease(easing, p));
-    handle = onFrame(step);
   };
-  handle = onFrame(step);
   return handle;
+}
+
+/** Give a freshly armed entry an existing id (an animation's stable handle). */
+function rename(from: number, to: number): void {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]!.id === from) { entries[i]!.id = to; return; }
+  }
 }
