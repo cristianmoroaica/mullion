@@ -867,6 +867,10 @@ function placeAbsolute(t: Tree, n: Node, innerX: number, innerY: number,
     const kn = t.node(kid);
     const ks = kn.style;
     if (ks.position !== POS_ABSOLUTE) continue;
+    // Popovers and modals are placed against the window by placeModals and
+    // placePopovers. Arranging one here would move a modal already centred
+    // back into its parent's corner whenever the parent is placed after it.
+    if (floats(kn.tag)) continue;
 
     let w: number;
     if (ks.width !== AUTO) w = ks.width;
@@ -907,9 +911,35 @@ function placeAbsolute(t: Tree, n: Node, innerX: number, innerY: number,
  *  missing, or scrolled out of sight, is marked detached for the event layer
  *  to dismiss -- layout runs no app code. */
 function placePopovers(t: Tree, w: number, h: number): void {
+  // Outermost first: a popover anchored inside another popover is placed
+  // against where the outer one has just been put. Children are created
+  // before their parents, so node order alone would place it first.
+  let deepest = 0;
+  for (let id = 0; id < t.nodes.length; id++) {
+    if (t.nodes[id]!.tag !== TAG_POPOVER) continue;
+    const d = floatDepth(t, id);
+    if (d > deepest) deepest = d;
+  }
+  for (let depth = 0; depth <= deepest; depth++) placePopoversAt(t, w, h, depth);
+}
+
+/** How many popovers and modals enclose node `id`. */
+function floatDepth(t: Tree, id: number): number {
+  let d = 0;
+  let cur = t.nodes[id]!.parent;
+  while (cur >= 0) {
+    const p = t.nodes[cur]!;
+    if (floats(p.tag)) d++;
+    cur = p.parent;
+  }
+  return d;
+}
+
+function placePopoversAt(t: Tree, w: number, h: number, depth: number): void {
   for (let id = 0; id < t.nodes.length; id++) {
     const n = t.nodes[id]!;
     if (n.tag !== TAG_POPOVER) continue;
+    if (floatDepth(t, id) !== depth) continue;
     const s = n.style;
     let anchor = -1;
     if (n.anchorKey.length > 0) {

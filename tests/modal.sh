@@ -98,6 +98,10 @@ check "the inner modal takes presses, Tab stays in it" "$(events "$out")" "nest;
 check "the inner modal is painted over the outer one, and both scrims over the window" \
   "$(px "$test_root/nested.bmp" 112 106)/$(px "$test_root/nested.bmp" 62 90)/$(px "$test_root/nested.bmp" 300 20)" \
   "A02020/301850/343434"
+# Only the centred placement covers (205,134); the outer modal's corner,
+# where the inner one used to land, is (68,96).
+check "the inner modal is centred in the window, not at the outer one's corner" \
+  "$(px "$test_root/nested.bmp" 205 134)/$(px "$test_root/nested.bmp" 70 98)" "A02020/301850"
 check "focus went into the inner modal and back to the outer one" "$(frames "$out")" ";nest;o1;o-in;i1;o-in;"
 
 # Escape closes only the inner modal; the outer one keeps the keyboard, and
@@ -113,6 +117,13 @@ out=$(drive "click:@two|resize:320,240|key:27|resize:320,240|key:13|resize:320,2
 check "two modals: the later one is closed first, then Return reaches the other" \
   "$(events "$out")" "two;side-dismiss;o1;"
 check "focus goes to the top modal, then into the one left open" "$(frames "$out")" ";two;s1;o1;"
+
+# A modal opened from inside a popover: 100x32, yellow, centred at (110,104)
+# like the inner one, not at the popover's corner next to "pm" (120,186).
+out=$(drive "click:@pm|click:@pm-open|shot:$test_root/popmodal.bmp")
+check "a modal opens from inside a popover" "$(events "$out")" "pm;pm-open;"
+check "the modal in a popover is centred in the window" \
+  "$(px "$test_root/popmodal.bmp" 112 106)/$(px "$test_root/popmodal.bmp" 205 134)" "C0A020/C0A020"
 
 echo "modal: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

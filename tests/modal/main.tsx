@@ -19,6 +19,9 @@ class State {
   inner: boolean = false;
   /** A second modal opened beside `outer`, in the same frame. */
   side: boolean = false;
+  /** A popover opened by "pm", and the modal opened from inside it. */
+  pop: boolean = false;
+  popModal: boolean = false;
 }
 
 const state = new State();
@@ -87,6 +90,27 @@ function Side(): number {
   );
 }
 
+function PopModal(): number {
+  return (
+    <modal key="pmodal" onDismiss={() => { console.log("pmodal-dismiss"); state.popModal = false; }}
+           style={{ width: 100, padding: 4, background: "#c0a020" }}>
+      <button key="pm1" onClick={() => { console.log("pm1"); state.popModal = false; }}
+              style={{ height: 24, color: "#ffffff" }}>P1</button>
+    </modal>
+  );
+}
+
+function Pop(): number {
+  return (
+    <popover key="pop" anchor="pm" onDismiss={() => { console.log("pop-dismiss"); state.pop = false; }}
+             style={{ width: 80, background: "#40a060" }}>
+      <button key="pm-open" onClick={() => { console.log("pm-open"); state.popModal = true; }}
+              style={{ height: 24, color: "#ffffff" }}>Open</button>
+      {state.popModal ? [PopModal()] : []}
+    </popover>
+  );
+}
+
 function render(): number {
   console.log("frame focus=" + input.focusKey + " open=" + (state.asking ? "1" : "0") +
               " hover=" + (hovering("bg") ? "1" : "0"));
@@ -102,10 +126,13 @@ function render(): number {
                 style={{ width: 60, background: "#a0a0a0" }}>Nest</button>
         <button key="two" onClick={() => { console.log("two"); state.outer = true; state.side = true; }}
                 style={{ width: 60, background: "#a0a0a0" }}>Two</button>
+        <button key="pm" onClick={() => { console.log("pm"); state.pop = true; }}
+                style={{ width: 60, background: "#a0a0a0" }}>Pop</button>
       </row>
       {state.asking ? [Dialog()] : []}
       {state.outer ? [Outer()] : []}
       {state.side ? [Side()] : []}
+      {state.pop ? [Pop()] : []}
     </box>
   );
 }
