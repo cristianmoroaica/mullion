@@ -49,7 +49,9 @@ const COMPILER_OPTIONS: ts.CompilerOptions = {
   jsx: ts.JsxEmit.Preserve,
   noUncheckedIndexedAccess: true,
   skipLibCheck: true,
-  noEmit: true
+  noEmit: true,
+  // Apps may import their own .ts modules by full name, as Node's type stripping requires.
+  allowImportingTsExtensions: true
 };
 
 function fail(message: string): never {

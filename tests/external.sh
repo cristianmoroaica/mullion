@@ -19,9 +19,10 @@ echo '{ "name": "host", "type": "commonjs" }' > "$work/package.json"
 # A relative specifier, as a sibling repository would write it.
 rel=$(realpath --relative-to="$work/app" "$repo")
 sed "s#@@MULLION@@#$rel#g" tests/external/main.tsx > "$work/app/main.tsx"
+cp tests/external/helper.ts "$work/app/helper.ts"
 
 if (cd "$work" && node "$repo/compiler/dist/cli.js" build app/main.tsx -o out/app >"$work/build.log" 2>&1); then
-  echo "  ok   external app builds without its own @types/node, inside a CommonJS package"
+  echo "  ok   external app builds without its own @types/node, inside a CommonJS package, importing a .ts module by name"
   rm -rf "$work"
   exit 0
 fi

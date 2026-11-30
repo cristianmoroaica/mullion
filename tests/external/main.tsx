@@ -12,12 +12,15 @@
 
 import { Config, run } from "@@MULLION@@/runtime/app.js";
 import { get } from "@@MULLION@@/runtime/http.js";
+// An app module imported by its .ts name, as Node's type stripping needs when
+// the same module also runs under node --test (MiBudget's app/core does this).
+import { greeting } from "./helper.ts";
 
 let body = "";
 get("http://127.0.0.1:1/", [], (r) => { body = r.body; });
 
 function render(): number {
-  return <text>{body}</text>;
+  return <text>{greeting + body}</text>;
 }
 
 const cfg = new Config();
